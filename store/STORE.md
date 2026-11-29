@@ -11,6 +11,7 @@ Bu dosya, mağaza formlarına yapıştırılacak metinleri ve cevapları içerir
 | Geliştirici / satıcı adı | Secesta Software (hesabın adıyla aynı olmalı) |
 | Destek e-postası | secestasoftware@gmail.com |
 | Gizlilik politikası URL | https://bkny.com.tr/privacy |
+| Hesap silme URL | https://bkny.com.tr/delete-account |
 | Destek / pazarlama URL | https://bkny.com.tr |
 | Telif hakkı | © 2026 Secesta Software |
 | Kategori | iOS: Sağlık ve Fitness · Google Play: Sağlık ve Fitness |
