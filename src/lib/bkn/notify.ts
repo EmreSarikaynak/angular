@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import { sendNotification, setVapidDetails } from "web-push";
 import { adminClient, logError } from "../supabase/server";
 import { addDays } from "../dates";
@@ -11,6 +12,23 @@ import { inEatingWindow } from "./ramadan";
 import { inDailyWindow, inWindowFrom, isQuiet, parseHHMM, toMinutes } from "./schedule";
 import { fcmConfigured, sendFcm } from "./fcm";
 import { pickRecipes } from "./recipes";
+import { getSettings, type AppSettings } from "../settings";
+
+/** Duyuru, metni değiştikten sonra bu süre boyunca (sessiz saatte olan / o an ulaşılamayan kullanıcılara) gönderilir. */
+export const ANNOUNCEMENT_WINDOW_MS = 48 * 3_600_000;
+
+/**
+ * Gönderilecek duyuru bildirimi (yoksa null). Anahtar metin ve değişiklik anından türetilir;
+ * böylece her kullanıcıya her duyuru yalnızca bir kez gider.
+ */
+export function announcementNotice(s: Pick<AppSettings, "announcement" | "announcement_push" | "announcement_at">, now = new Date()): { key: string; notice: Notice } | null {
+  const text = s.announcement.trim();
+  if (!s.announcement_push || !text || !s.announcement_at) return null;
+  const at = Date.parse(s.announcement_at);
+  if (!Number.isFinite(at) || now.getTime() - at > ANNOUNCEMENT_WINDOW_MS || at - now.getTime() > 60_000) return null;
+  const key = createHash("sha256").update(s.announcement_at).update("\u0000").update(text).digest("hex").slice(0, 24);
+  return { key, notice: { title: "BKNY", body: text, url: "/" } };
+}
 
 export function localParts(tz: string, d = new Date()) {
   try {
@@ -37,12 +55,14 @@ type P = Profile & { last_reminder_at: string | null };
  * son günlerin eğilimi ve haftalık/aylık performans özeti. Zamanlayıcı tarafından düzenli çağrılır.
  * Her bildirim notification_log tablosundaki benzersiz anahtar sayesinde yalnızca bir kez gönderilir.
  */
-export async function runReminders(now = new Date()) {
+export async function runReminders(now = new Date(), opts: { onlyAnnouncement?: boolean } = {}) {
   const db = adminClient();
+  const announcement = announcementNotice(await getSettings(true), now);
+  if (opts.onlyAnnouncement && !announcement) return { users: 0, announcement: 0, failed: 0 };
   const webPushOn = !!(process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY);
   const fcmOn = fcmConfigured();
   if (webPushOn) setVapidDetails(process.env.VAPID_SUBJECT || "mailto:admin@example.com", process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY!, process.env.VAPID_PRIVATE_KEY!);
-  const counts = { users: 0, water: 0, supplement: 0, protein: 0, insight: 0, summary: 0, evening: 0, stock: 0, failed: 0 };
+  const counts = { users: 0, announcement: 0, water: 0, supplement: 0, protein: 0, insight: 0, summary: 0, evening: 0, stock: 0, failed: 0 };
 
   // Web (tarayıcı/PWA) abonelikleri ve mobil uygulama cihaz belirteçleri.
   const { data: subs } = webPushOn ? await db.from("push_subscriptions").select("id, user_id, endpoint, p256dh, auth").limit(20000) : { data: [] };
@@ -98,6 +118,12 @@ export async function runReminders(now = new Date()) {
     const proteinStart = p.ramadan_mode ? (Number(p.iftar_time.slice(0, 2)) * 60 + Number(p.iftar_time.slice(3, 5)) + 60) % 1440 : toMinutes(p.protein_check_hour, p.protein_check_minute ?? 0);
 
     try {
+      // ── Duyuru (yönetim panelinden): her kullanıcıya bir kez ──────────────
+      if (announcement && (await claim(p.id, "announcement", announcement.key))) {
+        if (await push(p.id, announcement.notice, "bkn-announcement")) counts.announcement++;
+      }
+      if (opts.onlyAnnouncement) continue;
+
       // ── Takviyeler ────────────────────────────────────────────────────────
       if (p.notify_supplements) {
         const [{ data: supps }, { data: logs }] = await Promise.all([
@@ -229,6 +255,7 @@ export async function runReminders(now = new Date()) {
     }
   }
 
+  if (opts.onlyAnnouncement) return counts;
   // Eski kayıtları temizle (40 günden eski).
   await db.from("notification_log").delete().lt("sent_at", new Date(now.getTime() - 40 * 86_400_000).toISOString());
   return counts;

@@ -53,6 +53,7 @@ interface Settings {
   price_output_per_m: number;
   cache_ttl_days: number;
   announcement: string;
+  announcement_push: boolean;
 }
 interface Usage {
   daily: Overview["daily"];
@@ -148,9 +149,9 @@ export default function AdminPage() {
     if (!form) return;
     setSaving(true);
     try {
-      const res = await api<{ settings: Settings }>("/api/admin/settings", { body: form });
+      const res = await api<{ settings: Settings; announced?: boolean }>("/api/admin/settings", { body: form });
       setForm(res.settings);
-      toast(t("Ayarlar kaydedildi."));
+      toast(res.announced ? t("Ayarlar kaydedildi. Duyuru telefonlara bildirim olarak gönderiliyor.") : t("Ayarlar kaydedildi."));
     } catch {
       toast(t("Ayarlar kaydedilemedi. Değerleri kontrol edin."), "error");
     } finally {
@@ -511,6 +512,13 @@ export default function AdminPage() {
                 <Field label={t("Duyuru metni")} hint={t("Tüm kullanıcılara ekranın üstünde gösterilir. Boş bırakırsanız gösterilmez.")}>
                   <Input value={form.announcement} onChange={(e) => setForm({ ...form, announcement: e.target.value })} maxLength={300} />
                 </Field>
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <span className="text-sm font-medium">{t("Duyuruyu telefonlara bildirim olarak da gönder")}</span>
+                    <p className="text-xs text-muted">{t("Bildirimi açık tüm kullanıcılara bir kez gider. Sessiz saatteki kullanıcılara sessiz saat bitince (48 saat içinde) gönderilir. Metni değiştirip kaydederseniz yeni duyuru olarak yeniden gönderilir.")}</p>
+                  </div>
+                  <Switch checked={form.announcement_push} onChange={(v) => setForm({ ...form, announcement_push: v })} label={t("Duyuruyu telefonlara bildirim olarak da gönder")} />
+                </div>
               </Card>
 
               <Button size="lg" className="w-full sm:w-auto" loading={saving} onClick={saveSettings}>

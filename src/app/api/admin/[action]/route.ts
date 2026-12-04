@@ -1,4 +1,6 @@
+import { after } from "next/server";
 import { z } from "zod";
+import { runReminders } from "@/lib/bkn/notify";
 import { adminClient, authenticate, isAdmin, json, logError } from "@/lib/supabase/server";
 import { getSettings, saveSettings, settingsSchema } from "@/lib/settings";
 import { generate, geminiConfigured, GeminiError } from "@/lib/ai/gemini";
@@ -6,6 +8,9 @@ import { thinkingFor } from "@/lib/ai/analyze";
 import { isOwner } from "@/lib/billing/entitlement";
 import { isActive } from "@/lib/billing/revenuecat";
 import { AI_FEATURES, APP_FEATURES, resolveFeature } from "@/lib/features";
+
+/** Duyuru bildirimi yanıttan sonra (after) gönderilir; işlev süresi buna yetmeli. */
+export const maxDuration = 60;
 
 type KindRow = { user_id: string; kind: string; calls: number; calls_today: number };
 type CountRow = { user_id: string; foods: number; waters: number; activities: number; dailies: number; measurements: number; supplement_logs: number; fasting: number; plans: number; pantry: number };
@@ -218,7 +223,25 @@ export async function POST(req: Request, ctx: RouteContext<"/api/admin/[action]"
     if (action === "settings") {
       const p = settingsSchema.partial().safeParse(body);
       if (!p.success) return json({ error: "bad_request", issues: p.error.issues.map((i) => i.path.join(".")) }, 400);
-      return json({ settings: await saveSettings(p.data, gate.auth.user.id) });
+      const prev = await getSettings(true);
+      // Zaman damgasını yalnızca sunucu yazar: metin gerçekten değiştiyse yeni duyuru sayılır.
+      const { announcement_at: _ignored, ...patch } = p.data;
+      void _ignored;
+      const text = patch.announcement?.trim();
+      const changed = patch.announcement !== undefined && text !== prev.announcement.trim();
+      const saved = await saveSettings({ ...patch, ...(changed ? { announcement: text ?? "", announcement_at: text ? new Date().toISOString() : "" } : {}) }, gate.auth.user.id);
+      // Yeni duyuru: telefonlara hemen gönder (yanıt beklemez). Sessiz saatteki kullanıcılara zamanlayıcı sonra gönderir.
+      const announced = changed && !!text && saved.announcement_push;
+      if (announced) {
+        after(async () => {
+          try {
+            await runReminders(new Date(), { onlyAnnouncement: true });
+          } catch (e) {
+            await logError("announcement", (e as Error).message, null, gate.auth.user.id);
+          }
+        });
+      }
+      return json({ settings: saved, announced });
     }
 
     if (action === "test-ai") {
