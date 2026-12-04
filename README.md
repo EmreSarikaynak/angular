@@ -72,6 +72,7 @@ Yapay zekâ destekli beslenme, su, takviye, spor ve sağlık takip uygulaması. 
 | `SUPABASE_SERVICE_ROLE_KEY` | ✔ | **Gizli.** Yalnızca sunucuda kullanılır |
 | `GEMINI_API_KEY` | YZ için | **Gizli.** [Google AI Studio](https://aistudio.google.com/apikey) |
 | `GEMINI_MODEL` | – | Varsayılan `gemini-3.8-flash`; yönetim panelinden değiştirilebilir |
+| `GEMINI_PHOTO_MODEL` | – | Fotoğraf analizinin ilk denemesi; varsayılan `gemini-3.1-flash-lite`; yönetim panelinden değiştirilebilir |
 | `ADMIN_EMAILS` | – | Virgülle ayrılmış yönetici e-postaları |
 | `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `CRON_SECRET` | Bildirim için | `npx web-push generate-vapid-keys` |
 | `NEXT_PUBLIC_DATA_CONTROLLER`, `NEXT_PUBLIC_PRIVACY_CONTACT` | – | Gizlilik sayfasında gösterilen veri sorumlusu bilgisi |
@@ -262,6 +263,25 @@ npm run test:e2e           # tarayıcıda mobil + masaüstü akış, çevrimdı�
 ```
 
 `scripts/mock-gemini.mjs` yalnızca test içindir; uygulama içinde sahte veri üreten bir kod yolu yoktur.
+
+Fotoğraf analizinin gerçek Gemini API'siyle maliyet/doğruluk ölçümü (yalnızca sentetik ya da herkese açık demo
+görselleri; beklenen içerik `tests/bench/cases.json`). Anahtar ayrı bir değişkenden okunur, ücretsiz bir proje anahtarı olabilir:
+
+```bash
+GEMINI_BENCH_API_KEY=… BENCH_DIR=/yol/gorseller BENCH_OUT=sonuc.json BENCH_FLOWS=old,new \
+  npx vitest run --config vitest.bench.config.mts tests/bench/photo-cost.bench.test.ts
+```
+
+### Yapay zekâ maliyeti ve akış
+
+- **Fotoğraf:** önce ucuz model (`gemini-3.1-flash-lite`). Belirsiz porsiyonda önce kullanıcıya sorulur. Ana modele
+  yalnızca yanıt okunamazsa, ucuz model erişilemezse ya da kullanıcı düzeltmesine rağmen sonuç belirsizse, en fazla bir kez geçilir.
+- **Ana model** düşük düşünme seviyesiyle çalışır (panelden değiştirilebilir); aşırı yük/zaman aşımında aynı projedeki
+  yedek model bir kez denenir. Kredi bitmesi (402) ve kota (429) için başka modele ya da projeye yönlendirme yapılmaz.
+- **Görsel**, gönderilmeden önce sunucuda en fazla 1280 px'e küçültülür ve EXIF/konum bilgisi silinir.
+- **Aynı istek** (çift tıklama, yeniden gönderim, eşzamanlı istek) kullanıcı bazında birleştirilir; sonuç önbellekten döner, kota düşmez.
+- **Besin tablosuyla kesin çözülen yazılı kayıt** (ör. "150 g haşlanmış patates") Gemini'ye gönderilmez.
+- Kullanım kaydında yalnızca model adı, belirteç sayısı, maliyet ve hata kodu tutulur; görsel, metin ve model çıktısı loglanmaz.
 
 ## Bilinen sınırlar
 

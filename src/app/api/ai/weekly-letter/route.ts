@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { guardAi, recordUsage } from "@/lib/ai/guard";
-import { generate, GeminiError } from "@/lib/ai/gemini";
+import { guardAi, recordUsage, summarizeCalls, type CallUsage } from "@/lib/ai/guard";
+import type { GeminiError } from "@/lib/ai/gemini";
+import { aiErrorResponse, generateWithFallback } from "@/lib/ai/run";
 import { buildAssistantContext } from "@/lib/ai/context";
 import { addDays } from "@/lib/dates";
 import { authenticate, json, logError, userClient } from "@/lib/supabase/server";
@@ -26,11 +27,12 @@ export async function POST(req: Request) {
   const guard = await guardAi(req, "weekly_letter");
   if (!guard.ok) return guard.response;
   const { settings } = guard;
+  const calls: CallUsage[] = [];
   try {
     const context = await buildAssistantContext(db, today);
     const week = context.last_14_days.filter((d) => d.date > addDays(today, -7));
     if (week.length === 0) return json({ error: "no_data" }, 400);
-    const out = await generate({
+    const out = await generateWithFallback({
       model: settings.gemini_model,
       temperature: 0.6,
       maxOutputTokens: 1200,
@@ -42,15 +44,17 @@ Structure (plain text, no headings, no markdown, 130-190 words):
 4) A one-line warm sign-off ending with "— BKNY".
 Use only the data provided; never invent records. Do not diagnose, do not give medical advice, do not recommend supplements or medication.`,
       contents: [{ role: "user", parts: [{ text: `THIS WEEK (last 7 days) AND EARLIER DATA (JSON):\n${JSON.stringify({ ...context, today_entries: undefined })}` }] }],
-    });
-    await recordUsage({ userId: auth.user.id, kind: "weekly_letter", model: settings.gemini_model, inputTokens: out.inputTokens, outputTokens: out.outputTokens, latencyMs: out.latencyMs, settings });
+    }, settings, calls);
+    const sum = summarizeCalls(calls, settings);
+    await recordUsage({ userId: auth.user.id, kind: "weekly_letter", model: sum.model, inputTokens: sum.inputTokens, outputTokens: sum.outputTokens, latencyMs: sum.latencyMs, costUsd: sum.costUsd });
     const { data, error } = await db.from("weekly_letters").upsert({ entry_date: today, content: out.text.slice(0, 6000) }, { onConflict: "user_id,entry_date" }).select("id, entry_date, content, created_at").single();
     if (error) throw new Error(error.message);
     return json({ letter: data });
   } catch (e) {
     const err = e as GeminiError;
-    await recordUsage({ userId: auth.user.id, kind: "weekly_letter", model: settings.gemini_model, status: "error" });
-    await logError("ai.weekly_letter", err.message ?? "unknown", { code: err.code }, auth.user.id);
-    return json({ error: err.code === "timeout" ? "ai_timeout" : "ai_error" }, err.code === "timeout" ? 504 : 502);
+    const sum = summarizeCalls(calls, settings);
+    await recordUsage({ userId: auth.user.id, kind: "weekly_letter", model: sum.model ?? settings.gemini_model, status: "error", inputTokens: sum.inputTokens, outputTokens: sum.outputTokens, costUsd: sum.costUsd });
+    await logError("ai.weekly_letter", err.message ?? "unknown", { code: err.code, status: err.status }, auth.user.id);
+    return aiErrorResponse(err);
   }
 }

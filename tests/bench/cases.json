@@ -1,0 +1,17 @@
+{
+  "_not": "Sentetik (yapay üretilmiş) yemek fotoğrafları için beklenen içerik. kcal_ref, görsel üretim isteminde belirtilen porsiyonlardan referans tabloyla hesaplanan yaklaşık değerdir; kesin ölçüm değildir.",
+  "cases": {
+    "01_fasulye_pilav.jpg": { "food": true, "items": [["fasulye"], ["pilav", "pirinç"]], "kcal_ref": 530 },
+    "02_lahmacun_ayran.jpg": { "food": true, "items": [["lahmacun"], ["ayran"]], "kcal_ref": 500 },
+    "03_iskender.jpg": { "food": true, "items": [["döner", "iskender", "et"], ["yoğurt"], ["pide", "ekme"]], "kcal_ref": 800 },
+    "04_kahvalti.jpg": { "food": true, "items": [["yumurta"], ["peynir"], ["zeytin"], ["domates"], ["salatalık"], ["ekme"]], "kcal_ref": 470 },
+    "05_mercimek_corba.jpg": { "food": true, "items": [["mercimek"], ["ekme"]], "kcal_ref": 300 },
+    "06_karisik_tabak.jpg": { "food": true, "items": [["tavuk"], ["bulgur"], ["salata", "çoban"], ["cacık", "yoğurt"]], "kcal_ref": 580 },
+    "07_belirsiz_kase.jpg": { "food": true, "items": [["karnıyarık", "patlıcan"]], "kcal_ref": null, "ambiguous": true },
+    "08_manti.jpg": { "food": true, "items": [["mantı"]], "kcal_ref": 500 },
+    "09_baklava_cay.jpg": { "food": true, "items": [["baklava"], ["çay"]], "kcal_ref": 390 },
+    "10_doner_durum.jpg": { "food": true, "items": [["dürüm", "döner", "tavuk"], ["patates"]], "kcal_ref": 860 },
+    "11_masa_yemek_yok.jpg": { "food": false, "items": [], "kcal_ref": 0 },
+    "12_karisik_meze.jpg": { "food": true, "items": [["humus"], ["haydari", "cacık", "yoğurt"], ["ezme"], ["sarma", "yaprak"], ["ekme"]], "kcal_ref": null, "ambiguous": true }
+  }
+}

@@ -90,6 +90,7 @@ export async function guardAi(req: Request, kind: string): Promise<GuardResult> 
 export interface UsageRecord {
   userId: string | null;
   kind: string;
+  /** Birden çok model denendiyse "ilk>ikinci" biçiminde. */
   model?: string;
   inputTokens?: number;
   outputTokens?: number;
@@ -97,20 +98,53 @@ export interface UsageRecord {
   status?: "ok" | "error" | "rate_limited";
   latencyMs?: number;
   settings?: AppSettings;
+  /** Verilirse maliyet bununla kaydedilir (ör. birden çok modelin toplamı). */
+  costUsd?: number;
 }
 
-export function estimateCost(inputTokens: number, outputTokens: number, s: Pick<AppSettings, "price_input_per_m" | "price_output_per_m">): number {
-  return (inputTokens * s.price_input_per_m + outputTokens * s.price_output_per_m) / 1_000_000;
+/** Örtük önbellekten gelen girdi belirteçleri normal girdi fiyatının bu oranıyla ücretlenir. */
+export const CACHED_INPUT_FACTOR = 0.1;
+
+type PriceSettings = Pick<AppSettings, "price_input_per_m" | "price_output_per_m"> & Partial<Pick<AppSettings, "model_prices" | "gemini_model">>;
+
+/**
+ * USD cinsinden tahmini maliyet. Ana modelin fiyatı panelde düzenlenen genel fiyattır; diğer modeller
+ * (fotoğraf/yedek) için model fiyat listesi, listede yoksa yine genel fiyat kullanılır.
+ */
+export function estimateCost(inputTokens: number, outputTokens: number, s: PriceSettings, model?: string, cachedTokens = 0): number {
+  const listed = model && model !== s.gemini_model ? s.model_prices?.[model] : undefined;
+  const p = listed ?? { input: s.price_input_per_m, output: s.price_output_per_m };
+  const cached = Math.min(Math.max(0, cachedTokens), inputTokens);
+  return ((inputTokens - cached) * p.input + cached * p.input * CACHED_INPUT_FACTOR + outputTokens * p.output) / 1_000_000;
+}
+
+/** Bir isteğin tüm model çağrıları için yalnızca teknik ölçüm verisi (görsel, metin, anahtar içermez). */
+export interface CallUsage {
+  model: string;
+  inputTokens: number;
+  cachedTokens: number;
+  outputTokens: number;
+  latencyMs: number;
+}
+
+export function summarizeCalls(calls: CallUsage[], s: PriceSettings) {
+  return {
+    model: [...new Set(calls.map((c) => c.model))].join(">") || undefined,
+    inputTokens: calls.reduce((a, c) => a + c.inputTokens, 0),
+    outputTokens: calls.reduce((a, c) => a + c.outputTokens, 0),
+    latencyMs: calls.reduce((a, c) => a + c.latencyMs, 0),
+    costUsd: calls.reduce((a, c) => a + estimateCost(c.inputTokens, c.outputTokens, s, c.model, c.cachedTokens), 0),
+  };
 }
 
 export async function recordUsage(u: UsageRecord) {
-  const cost = u.settings && !u.cached ? estimateCost(u.inputTokens ?? 0, u.outputTokens ?? 0, u.settings) : 0;
+  const cost = u.cached ? 0 : (u.costUsd ?? (u.settings ? estimateCost(u.inputTokens ?? 0, u.outputTokens ?? 0, u.settings, u.model) : 0));
   await adminClient()
     .from("ai_usage")
     .insert({
       user_id: u.userId,
       kind: u.kind,
-      model: u.model ?? null,
+      model: u.model ? u.model.slice(0, 160) : null,
       input_tokens: u.cached ? 0 : (u.inputTokens ?? 0),
       output_tokens: u.cached ? 0 : (u.outputTokens ?? 0),
       cost_usd: cost,
@@ -120,18 +154,30 @@ export async function recordUsage(u: UsageRecord) {
     });
 }
 
-/** Önbellek anahtarı: istek içeriğinin özeti. Kullanıcı kimliği içermez, kişisel veri taşımaz. */
+/**
+ * Önbellek anahtarı: istek içeriğinin özeti. Ham kişisel veri saklanmaz, yalnızca SHA-256 özeti.
+ * Kullanıcıya özel girdilerde (fotoğraf) kullanıcı kimliği de özete katılır; böylece sonuç yalnızca aynı kullanıcıya döner.
+ */
 export function cacheKey(parts: (string | undefined)[]): string {
   const h = createHash("sha256");
   for (const p of parts) h.update(p ?? "").update("\u0000");
   return h.digest("hex");
 }
 
+/** İşlenmekte olan isteği işaretleyen geçici önbellek kaydı. */
+const PENDING = "__pending";
+/** Bu süreden eski işaret, yarıda kalmış (ör. işlev sonlandırılmış) sayılır. */
+export const PENDING_STALE_MS = 65_000;
+
+export function isPending(response: unknown): boolean {
+  return !!response && typeof response === "object" && PENDING in (response as object);
+}
+
 export async function cacheGet(key: string, ttlDays: number): Promise<unknown | null> {
   if (ttlDays <= 0) return null;
   const db = adminClient();
   const { data } = await db.from("ai_cache").select("response, created_at, hits").eq("key", key).maybeSingle();
-  if (!data) return null;
+  if (!data || isPending(data.response)) return null;
   if (Date.now() - new Date(data.created_at).getTime() > ttlDays * 86_400_000) {
     await db.from("ai_cache").delete().eq("key", key);
     return null;
@@ -142,4 +188,45 @@ export async function cacheGet(key: string, ttlDays: number): Promise<unknown | 
 
 export async function cacheSet(key: string, kind: string, model: string, response: unknown) {
   await adminClient().from("ai_cache").upsert({ key, kind, model, response, hits: 0, created_at: new Date().toISOString() });
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export type Claim = { hit: unknown } | { claimed: boolean };
+
+/**
+ * Çift tıklama, yeniden gönderim ya da eşzamanlı istek için: önce hazır sonuç aranır; aynı istek şu anda
+ * işleniyorsa (başka bir sunucu örneğinde bile) bitmesi beklenir ve sonucu yeniden kullanılır. Hiçbiri yoksa
+ * istek "işleniyor" olarak işaretlenir (birincil anahtar sayesinde yalnızca biri kazanır).
+ * `claimed: false` dönerse işaret konamamıştır; çağıran yine de devam eder (en kötü durumda çift çağrı).
+ */
+export async function claimOrWait(key: string, kind: string, model: string, ttlDays: number, waitMs = 45_000): Promise<Claim> {
+  if (ttlDays <= 0) return { claimed: false };
+  const db = adminClient();
+  const until = Date.now() + waitMs;
+  for (let i = 0; Date.now() < until; i++) {
+    const { data } = await db.from("ai_cache").select("response, created_at, hits").eq("key", key).maybeSingle();
+    if (data) {
+      const age = Date.now() - new Date(data.created_at).getTime();
+      if (!isPending(data.response)) {
+        if (age <= ttlDays * 86_400_000) {
+          await db.from("ai_cache").update({ hits: (data.hits ?? 0) + 1 }).eq("key", key);
+          return { hit: data.response };
+        }
+      } else if (age < PENDING_STALE_MS) {
+        await sleep(Math.min(1500, 400 + i * 150));
+        continue;
+      }
+      await db.from("ai_cache").delete().eq("key", key); // süresi dolmuş sonuç ya da yarıda kalmış işaret
+    }
+    const { error } = await db.from("ai_cache").insert({ key, kind, model, response: { [PENDING]: true }, hits: 0, created_at: new Date().toISOString() });
+    if (!error) return { claimed: true };
+    if (error.code !== "23505") return { claimed: false }; // tekil anahtar çakışması dışında: beklemeden devam
+  }
+  return { claimed: false };
+}
+
+/** Başarısız istekte "işleniyor" işaretini kaldırır (gerçek sonuçlara dokunmaz). */
+export async function releaseClaim(key: string) {
+  await adminClient().from("ai_cache").delete().eq("key", key).not("response->" + PENDING, "is", null);
 }

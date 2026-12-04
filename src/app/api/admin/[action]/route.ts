@@ -2,6 +2,7 @@ import { z } from "zod";
 import { adminClient, authenticate, isAdmin, json, logError } from "@/lib/supabase/server";
 import { getSettings, saveSettings, settingsSchema } from "@/lib/settings";
 import { generate, geminiConfigured, GeminiError } from "@/lib/ai/gemini";
+import { thinkingFor } from "@/lib/ai/analyze";
 import { isOwner } from "@/lib/billing/entitlement";
 import { isActive } from "@/lib/billing/revenuecat";
 import { AI_FEATURES, APP_FEATURES, resolveFeature } from "@/lib/features";
@@ -223,19 +224,22 @@ export async function POST(req: Request, ctx: RouteContext<"/api/admin/[action]"
     if (action === "test-ai") {
       if (!geminiConfigured()) return json({ ok: false, error: "ai_not_configured" });
       const settings = await getSettings(true);
-      try {
-        const out = await generate({
-          model: settings.gemini_model,
-          system: "Reply with the single word: OK",
-          contents: [{ role: "user", parts: [{ text: "ping" }] }],
-          maxOutputTokens: 256,
-          timeoutMs: 20_000,
-        });
-        return json({ ok: true, model: settings.gemini_model, latency_ms: out.latencyMs, reply: out.text.slice(0, 80) });
-      } catch (e) {
-        const err = e as GeminiError;
-        return json({ ok: false, model: settings.gemini_model, error: err.code ?? "ai_error", detail: err.message?.slice(0, 300) });
-      }
+      // Ana model ve fotoğraf modeli ayrı ayrı denenir; hangisinin çalışmadığı açıkça görünür.
+      const models = [...new Set([settings.gemini_model, settings.gemini_photo_model])];
+      const results = await Promise.all(
+        models.map(async (model) => {
+          try {
+            const out = await generate({ model, system: "Reply with the single word: OK", contents: [{ role: "user", parts: [{ text: "ping" }] }], maxOutputTokens: 256, timeoutMs: 20_000, thinkingLevel: thinkingFor(model, settings) });
+            return { ok: true as const, model, latency_ms: out.latencyMs, reply: out.text.slice(0, 80) };
+          } catch (e) {
+            const err = e as GeminiError;
+            return { ok: false as const, model, error: err.code ?? "ai_error", detail: err.message?.slice(0, 300) };
+          }
+        }),
+      );
+      const bad = results.find((r) => !r.ok);
+      if (bad) return json({ ...bad, model: results.map((r) => `${r.model}: ${r.ok ? "OK" : r.error}`).join(" · "), results });
+      return json({ ok: true, model: models.join(" + "), latency_ms: Math.max(...results.map((r) => r.latency_ms ?? 0)), reply: results[0].reply, results });
     }
 
     if (action === "errors-clear") {

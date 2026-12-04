@@ -150,6 +150,7 @@ These are rough estimates, not safety guarantees. If there is nothing relevant i
       responseSchema: SCAN_SCHEMA,
       validate: scanResult,
       cacheParts: ["scan", input.lang, input.location, input.today, ...input.images.map((im) => createHash("sha256").update(im.data).digest("hex"))],
+      perUser: true,
       temperature: 0.2,
       maxOutputTokens: 3072,
     });

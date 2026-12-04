@@ -56,8 +56,9 @@ export async function POST(req: Request) {
     responseSchema: SCHEMA,
     validate: result,
     cacheParts: [createHash("sha256").update(image.data).digest("hex")],
+    perUser: true,
     temperature: 0,
-    // İki deneme (24 sn + 24 sn) Vercel'in 60 sn sınırını aşmaz; takılırsa kullanıcı JSON hata alır.
+    // Ana model + (aşırı yükte) yedek model: 24 sn + 24 sn, Vercel'in 60 sn sınırını aşmaz.
     timeoutMs: 24_000,
   });
 }
