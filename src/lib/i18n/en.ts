@@ -1460,4 +1460,7 @@ export const EN: Record<string, string> = {
   "Yemek fotoğrafları önce bu modelle analiz edilir; yanıt okunamazsa ana modele bir kez geçilir.": "Meal photos are analysed with this model first; if the answer can't be read, the main model is tried once.",
   "Fotoğraf modeli girdi fiyatı": "Photo model input price",
   "Fotoğraf modeli çıktı fiyatı": "Photo model output price",
+  "Ayarlar kaydedildi. Duyuru telefonlara bildirim olarak gönderiliyor.": "Settings saved. The announcement is being sent to phones as a notification.",
+  "Duyuruyu telefonlara bildirim olarak da gönder": "Also send the announcement to phones as a notification",
+  "Bildirimi açık tüm kullanıcılara bir kez gider. Sessiz saatteki kullanıcılara sessiz saat bitince (48 saat içinde) gönderilir. Metni değiştirip kaydederseniz yeni duyuru olarak yeniden gönderilir.": "Sent once to every user with notifications on. Users in quiet hours get it when quiet hours end (within 48 hours). If you change the text and save, it is sent again as a new announcement.",
 };

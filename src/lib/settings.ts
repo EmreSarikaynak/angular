@@ -27,6 +27,10 @@ export const settingsSchema = z.object({
   model_prices: z.record(modelName, z.object({ input: z.number().min(0).max(1000), output: z.number().min(0).max(1000) })),
   cache_ttl_days: z.number().int().min(0).max(365),
   announcement: z.string().max(300),
+  /** Duyuru değişince telefonlara bildirim olarak da gönderilsin mi? */
+  announcement_push: z.boolean(),
+  /** Duyuru metninin son değiştiği an (ISO). Sunucu yazar; bildirim yalnızca bundan sonraki 48 saatte gönderilir. */
+  announcement_at: z.string().max(40),
   /** Özellik bazında plan ve limitler (bkz. src/lib/features.ts). Boş = varsayılanlar. */
   feature_config: z.record(
     z.string().max(40),
@@ -61,6 +65,8 @@ export function defaultSettings(): AppSettings {
     },
     cache_ttl_days: 30,
     announcement: "",
+    announcement_push: true,
+    announcement_at: "",
     feature_config: {},
   };
 }
