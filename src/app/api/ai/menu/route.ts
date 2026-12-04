@@ -76,6 +76,8 @@ If the image is not a menu, set is_menu to false and return no dishes. Never giv
     responseSchema: SCHEMA,
     validate: result,
     cacheParts: [createHash("sha256").update(input.image.data).digest("hex"), input.lang, String(Math.round(input.remaining_kcal / 100)), String(Math.round(input.remaining_protein_g / 10)), allergies, diets],
+    perUser: true,
+    imageMaxDim: 1800,
     temperature: 0.2,
     maxOutputTokens: 6000,
   });

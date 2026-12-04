@@ -2,15 +2,29 @@ import "server-only";
 import { z } from "zod";
 import { adminClient } from "./supabase/server";
 
+const modelName = z.string().trim().min(3).max(80).regex(/^[a-zA-Z0-9._-]+$/);
+
 export const settingsSchema = z.object({
   ai_enabled: z.boolean(),
-  gemini_model: z.string().trim().min(3).max(80).regex(/^[a-zA-Z0-9._-]+$/),
+  /** Ana model: metin analizi, etiket, asistan, tarif, plan vb. ve fotoğraf analizinde gerekçeli yükseltme. */
+  gemini_model: modelName,
+  /** Fotoğrafla yemek analizinin ilk denemesi için (daha ucuz) model. Ana modelle aynıysa yükseltme yapılmaz. */
+  gemini_photo_model: modelName,
+  /**
+   * Ana model aşırı yüklüyse (503) ya da bulunamıyorsa bir kez denenecek model. Aynı ücretli projede,
+   * aynı anahtarla çağrılır; kullanıcı verisi hiçbir koşulda başka (ör. ücretsiz) projeye gönderilmez. Boş = kapalı.
+   */
+  gemini_fallback_model: z.union([modelName, z.literal("")]),
+  /** Ana model için düşünme seviyesi. "default" = modelin varsayılanı (3.x Flash'ta yüksek; pahalı ve yavaş). */
+  gemini_thinking_level: z.enum(["default", "low", "medium", "high"]),
   gemini_temperature: z.number().min(0).max(1),
   default_daily_ai_limit: z.number().int().min(0).max(10000),
   premium_daily_ai_limit: z.number().int().min(0).max(10000),
   per_minute_limit: z.number().int().min(1).max(120),
   price_input_per_m: z.number().min(0).max(1000),
   price_output_per_m: z.number().min(0).max(1000),
+  /** Model bazında USD / 1M belirteç. Listede olmayan model için yukarıdaki genel fiyat kullanılır. */
+  model_prices: z.record(modelName, z.object({ input: z.number().min(0).max(1000), output: z.number().min(0).max(1000) })),
   cache_ttl_days: z.number().int().min(0).max(365),
   announcement: z.string().max(300),
   /** Özellik bazında plan ve limitler (bkz. src/lib/features.ts). Boş = varsayılanlar. */
@@ -30,6 +44,9 @@ export function defaultSettings(): AppSettings {
   return {
     ai_enabled: true,
     gemini_model: process.env.GEMINI_MODEL || "gemini-3.8-flash",
+    gemini_photo_model: process.env.GEMINI_PHOTO_MODEL || "gemini-3.1-flash-lite",
+    gemini_fallback_model: "gemini-3.1-flash-lite",
+    gemini_thinking_level: "low",
     gemini_temperature: 0.2,
     default_daily_ai_limit: 20,
     premium_daily_ai_limit: 300,
@@ -37,6 +54,11 @@ export function defaultSettings(): AppSettings {
     // USD / 1M belirteç. Yönetim panelinden güncel fiyat listesine göre düzenlenir.
     price_input_per_m: 0.75,
     price_output_per_m: 3.75,
+    // Google fiyat listesi (Aralık 2026). 3.8 Flash tanıtım fiyatı 31.12.2026'ya kadar; sonra 1.5 / 7.5.
+    model_prices: {
+      "gemini-3.8-flash": { input: 0.75, output: 3.75 },
+      "gemini-3.1-flash-lite": { input: 0.25, output: 1.5 },
+    },
     cache_ttl_days: 30,
     announcement: "",
     feature_config: {},
@@ -50,7 +72,9 @@ export async function getSettings(force = false): Promise<AppSettings> {
   const merged: Record<string, unknown> = { ...defaultSettings() };
   const { data } = await adminClient().from("app_settings").select("key, value");
   for (const row of data ?? []) {
-    if (row.key in merged) merged[row.key] = row.value;
+    if (!(row.key in merged)) continue;
+    // Kayıtlı fiyat listesi varsayılanların üzerine eklenir (yeni modellerin fiyatı kaybolmaz).
+    merged[row.key] = row.key === "model_prices" && row.value && typeof row.value === "object" ? { ...(merged.model_prices as object), ...row.value } : row.value;
   }
   const parsed = settingsSchema.safeParse(merged);
   const value = parsed.success ? parsed.data : defaultSettings();

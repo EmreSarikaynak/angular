@@ -25,6 +25,7 @@ export function photoPrompt(lang: "tr" | "en", hint?: string) {
   return {
     system: COMMON_RULES(lang),
     user: `Analyse the meal in this photo. Identify each food on the plate, estimate its portion and weight in grams using visual cues (plate size, cutlery, typical serving sizes), then give nutrients.
+If nothing in the photo shows the scale (no standard plate, cutlery, hand or packaging) or a deep bowl/pot hides how much there is, keep the confidence of the affected items below 0.5 and set "needs_clarification".
 If the image does not show food or drink, set "is_food" to false and return an empty "items" array.
 If an ingredients list ("İçindekiler" / "Ingredients") is visible anywhere on the package, copy it into "ingredients_text" exactly as printed (including E-numbers and allergen statements). If it is not visible, set "ingredients_text" to null; never infer or invent ingredients.
 ${hint ? `The user added this information about the meal or portions; trust it over your visual estimate: "${hint}"` : ""}`,

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, Crown, RefreshCw, ShieldAlert, Trash2, XCircle } from "lucide-react";
 import { useApp } from "@/components/app-provider";
 import { BarSeries } from "@/components/charts";
-import { Button, Card, Empty, Field, Input, NumberInput, PageHeader, Segmented, Skeleton, Stat, Switch } from "@/components/ui";
+import { Button, Card, Empty, Field, Input, NumberInput, PageHeader, Segmented, Select, Skeleton, Stat, Switch } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { numberFmt } from "@/lib/i18n";
 import { AdminPlans, type PlansData } from "@/components/admin-plans";
@@ -41,6 +41,10 @@ interface AdminUser {
 interface Settings {
   ai_enabled: boolean;
   gemini_model: string;
+  gemini_photo_model: string;
+  gemini_fallback_model: string;
+  gemini_thinking_level: "default" | "low" | "medium" | "high";
+  model_prices: Record<string, { input: number; output: number }>;
   gemini_temperature: number;
   default_daily_ai_limit: number;
   premium_daily_ai_limit: number;
@@ -434,6 +438,38 @@ export default function AdminPage() {
                   </Field>
                   <Field label={t("Çıktı fiyatı (USD / 1M belirteç)")}>
                     <NumberInput value={form.price_output_per_m} onChange={(v) => setForm({ ...form, price_output_per_m: v ?? 0 })} min={0} step="0.01" />
+                  </Field>
+                  <Field label={t("Düşünme seviyesi (ana model)")} hint={t("Düşük seviye daha hızlı ve ucuzdur; düşünme belirteçleri çıktı fiyatından ücretlenir.")}>
+                    <Select value={form.gemini_thinking_level} onChange={(e) => setForm({ ...form, gemini_thinking_level: e.target.value as Settings["gemini_thinking_level"] })}>
+                      <option value="low">{t("Düşük")}</option>
+                      <option value="medium">{t("Orta")}</option>
+                      <option value="high">{t("Yüksek")}</option>
+                      <option value="default">{t("Model varsayılanı")}</option>
+                    </Select>
+                  </Field>
+                  <Field label={t("Yedek model")} hint={t("Ana model aşırı yüklüyse bir kez denenir. Aynı ücretli projede çalışır. Boş bırakılırsa kapalı.")}>
+                    <Input value={form.gemini_fallback_model} onChange={(e) => setForm({ ...form, gemini_fallback_model: e.target.value.trim() })} maxLength={80} />
+                  </Field>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <Field label={t("Fotoğraf analizi modeli")} hint={t("Yemek fotoğrafları önce bu modelle analiz edilir; yanıt okunamazsa ana modele bir kez geçilir.")}>
+                    <Input value={form.gemini_photo_model} onChange={(e) => setForm({ ...form, gemini_photo_model: e.target.value.trim() })} maxLength={80} />
+                  </Field>
+                  <Field label={t("Fotoğraf modeli girdi fiyatı")}>
+                    <NumberInput
+                      value={form.model_prices?.[form.gemini_photo_model]?.input ?? 0}
+                      onChange={(v) => setForm({ ...form, model_prices: { ...form.model_prices, [form.gemini_photo_model]: { input: v ?? 0, output: form.model_prices?.[form.gemini_photo_model]?.output ?? 0 } } })}
+                      min={0}
+                      step="0.01"
+                    />
+                  </Field>
+                  <Field label={t("Fotoğraf modeli çıktı fiyatı")}>
+                    <NumberInput
+                      value={form.model_prices?.[form.gemini_photo_model]?.output ?? 0}
+                      onChange={(v) => setForm({ ...form, model_prices: { ...form.model_prices, [form.gemini_photo_model]: { input: form.model_prices?.[form.gemini_photo_model]?.input ?? 0, output: v ?? 0 } } })}
+                      min={0}
+                      step="0.01"
+                    />
                   </Field>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">

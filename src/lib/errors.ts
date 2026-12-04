@@ -24,7 +24,7 @@ export function errorText(code: string, t: (s: string, v?: Record<string, string
     case "ai_timeout":
       return t("Analiz zaman aşımına uğradı. Lütfen tekrar deneyin.");
     case "ai_busy":
-      return t("Yapay zekâ servisi şu anda yoğun. Biraz sonra tekrar deneyin.");
+      return t("Yapay zekâ servisi şu anda yoğun. Biraz sonra tekrar deneyin ya da elle kayıt ekleyin.");
     case "ai_blocked":
       return t("Bu içerik analiz edilemedi. Farklı bir fotoğraf veya ifade deneyin.");
     case "invalid_ai_response":

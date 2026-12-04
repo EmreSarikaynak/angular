@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
-import { analyzeRequestSchema, ANALYSIS_RESPONSE_SCHEMA } from "@/lib/ai/schemas";
-import { cacheGet, cacheKey, cacheSet, guardAi, recordUsage } from "@/lib/ai/guard";
-import { generate, GeminiError, parseJsonLoose } from "@/lib/ai/gemini";
-import { labelPrompt, photoPrompt, textPrompt } from "@/lib/ai/prompts";
-import { postProcessAnalysis } from "@/lib/ai/postprocess";
-import { json, logError } from "@/lib/supabase/server";
+import { analyzeRequestSchema } from "@/lib/ai/schemas";
+import { cacheKey, cacheSet, claimOrWait, guardAi, recordUsage, releaseClaim, summarizeCalls, type CallUsage } from "@/lib/ai/guard";
+import { generate, type GeminiError } from "@/lib/ai/gemini";
+import { analyzeMeal, modelPlan } from "@/lib/ai/analyze";
+import { localAnalysis } from "@/lib/ai/local-match";
+import { prepareImage } from "@/lib/ai/image-prep";
+import { aiErrorResponse } from "@/lib/ai/run";
+import { authenticate, json, logError } from "@/lib/supabase/server";
 import type { AnalysisResult } from "@/lib/types";
 
 export const maxDuration = 60;
@@ -21,63 +23,60 @@ export async function POST(req: Request) {
   const input = parsed.data;
   const usageKind = `analyze_${input.kind}`;
 
+  // Besin tablosuyla kesin çözülebilen yazılı kayıt: Gemini çağrılmaz, kota harcanmaz.
+  if (input.kind === "text" && !input.hint) {
+    const local = localAnalysis(input.text ?? "", input.lang);
+    if (local) {
+      if (!(await authenticate(req))) return json({ error: "unauthorized" }, 401);
+      return json({ result: local, local: true });
+    }
+  }
+
   const guard = await guardAi(req, usageKind);
   if (!guard.ok) return guard.response;
   const { auth, settings, quota } = guard;
-  const model = settings.gemini_model;
+  const plan = modelPlan(input.kind, settings);
 
+  // Özet, ham (istemcinin gönderdiği) görüntüden alınır; aynı dosyanın yeniden gönderimi aynı anahtarı verir.
   const imageHash = input.image ? createHash("sha256").update(input.image.data).digest("hex") : undefined;
-  const key = cacheKey(["v2", input.kind, model, input.lang, input.text?.toLowerCase().replace(/\s+/g, " "), imageHash, input.hint?.toLowerCase()]);
+  const key = cacheKey([
+    "v3",
+    input.kind,
+    plan.primary,
+    plan.second ?? "",
+    input.lang,
+    // Fotoğraf ve etiket kullanıcıya özeldir: sonuç yalnızca aynı kullanıcıya yeniden verilir.
+    input.image ? auth.user.id : undefined,
+    input.text?.toLowerCase().replace(/\s+/g, " "),
+    imageHash,
+    input.hint?.toLowerCase(),
+  ]);
 
+  const claim = await claimOrWait(key, input.kind, plan.primary, settings.cache_ttl_days);
+  if ("hit" in claim) {
+    await recordUsage({ userId: auth.user.id, kind: usageKind, model: plan.primary, cached: true });
+    return json({ result: { ...(claim.hit as AnalysisResult), cached: true }, quota });
+  }
+
+  const calls: CallUsage[] = [];
   try {
-    const cached = (await cacheGet(key, settings.cache_ttl_days)) as AnalysisResult | null;
-    if (cached) {
-      await recordUsage({ userId: auth.user.id, kind: usageKind, model, cached: true });
-      return json({ result: { ...cached, cached: true }, quota });
-    }
-
-    const prompt =
-      input.kind === "photo"
-        ? photoPrompt(input.lang, input.hint)
-        : input.kind === "label"
-          ? labelPrompt(input.lang, input.hint)
-          : textPrompt(input.lang, input.text ?? "", input.hint);
-
-    const out = await generate({
-      model,
-      system: prompt.system,
-      temperature: settings.gemini_temperature,
-      responseSchema: ANALYSIS_RESPONSE_SCHEMA,
-      contents: [
-        {
-          role: "user",
-          parts: [...(input.image ? [{ inlineData: { mimeType: input.image.mimeType, data: input.image.data } }] : []), { text: prompt.user }],
-        },
-      ],
-    });
-
-    let result: AnalysisResult;
-    try {
-      result = postProcessAnalysis(parseJsonLoose(out.text), input.kind, input.lang);
-    } catch {
-      await recordUsage({ userId: auth.user.id, kind: usageKind, model, status: "error", inputTokens: out.inputTokens, outputTokens: out.outputTokens, latencyMs: out.latencyMs, settings });
-      await logError("ai.analyze", "Model yanıtı şemaya uymuyor", { kind: input.kind, sample: out.text.slice(0, 300) }, auth.user.id);
-      return json({ error: "invalid_ai_response" }, 502);
-    }
-
+    const image = input.image ? await prepareImage(input.image) : undefined;
+    const outcome = await analyzeMeal({ ...input, image }, settings, generate, calls);
+    const sum = summarizeCalls(calls, settings);
     await Promise.all([
-      recordUsage({ userId: auth.user.id, kind: usageKind, model, inputTokens: out.inputTokens, outputTokens: out.outputTokens, latencyMs: out.latencyMs, settings }),
-      cacheSet(key, input.kind, model, result),
+      // Tek istek = tek kullanım kaydı (yükseltme kotadan ikinci kez düşmez); maliyet her modelin kendi fiyatıyla toplanır.
+      recordUsage({ userId: auth.user.id, kind: usageKind, model: sum.model, inputTokens: sum.inputTokens, outputTokens: sum.outputTokens, latencyMs: sum.latencyMs, costUsd: sum.costUsd }),
+      cacheSet(key, input.kind, plan.primary, outcome.result),
     ]);
-    return json({ result, quota: { ...quota, used: quota.used + 1, remaining: Math.max(0, quota.remaining - 1) } });
+    return json({ result: outcome.result, quota: { ...quota, used: quota.used + 1, remaining: Math.max(0, quota.remaining - 1) } });
   } catch (e) {
+    if (claim.claimed) await releaseClaim(key);
+    if ((e as Error).message === "image_decode_failed") return json({ error: "image_decode_failed" }, 422);
     const err = e as GeminiError;
-    await recordUsage({ userId: auth.user.id, kind: usageKind, model, status: "error" });
-    await logError("ai.analyze", err.message ?? "unknown", { kind: input.kind, code: err.code, status: err.status }, auth.user.id);
-    if (err.code === "timeout") return json({ error: "ai_timeout" }, 504);
-    if (err.code === "quota") return json({ error: "ai_busy" }, 503);
-    if (err.code === "billing") return json({ error: "ai_unavailable" }, 503);
-    if (err.code === "blocked") return json({ error: "ai_blocked" }, 422);
-    return json({ error: "ai_error" }, 502);
+    const sum = summarizeCalls(calls, settings);
+    await recordUsage({ userId: auth.user.id, kind: usageKind, model: sum.model ?? plan.primary, status: "error", inputTokens: sum.inputTokens, outputTokens: sum.outputTokens, costUsd: sum.costUsd });
+    // Yalnızca teknik bilgi: hata kodu, HTTP durumu, model. Fotoğraf, metin ya da model çıktısı loglanmaz.
+    await logError("ai.analyze", err.code ? (err.message ?? "unknown") : (err.message === "invalid_ai_response" ? "Model yanıtı şemaya uymuyor" : "unknown"), { kind: input.kind, code: err.code ?? err.message, status: err.status, models: sum.model ?? plan.primary }, auth.user.id);
+    return aiErrorResponse(err);
   }
 }

@@ -1,5 +1,5 @@
 "use client";
-import { Fragment, Suspense, useCallback, useEffect, useState } from "react";
+import { Fragment, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Activity, ArrowLeft, Refrigerator, SlidersHorizontal, Barcode, CalendarDays, CalendarHeart, Camera, ChefHat, CircleDot, Droplets, GlassWater, Image as ImageIcon, Lightbulb, Mail, MessageCircle, Mic, Moon, PenLine, Pill, Ruler, ScanText, Square, Star, Timer, Trash2, Trophy, Type, Users, UtensilsCrossed } from "lucide-react";
@@ -96,6 +96,9 @@ function AddInner() {
   }
 
   const aiReady = online && config?.ai_available !== false;
+  /** Son yapay zekâ isteği başarısız olduysa hata kutusunda "Elle gir" kısayolu gösterilir. */
+  const [aiFailed, setAiFailed] = useState(false);
+  const manualDraft = () => setDraft({ source: "manual", name: "", items: [blankItem()], analysis: null, image: null, version: 1 });
 
   const fail = useCallback(
     (e: unknown) => {
@@ -105,10 +108,15 @@ function AddInner() {
     [t],
   );
 
+  // Çift tıklama / hızlı yeniden gönderim: önceki analiz bitmeden ikinci istek gönderilmez (sunucu da aynı isteği birleştirir).
+  const inFlight = useRef(false);
   const analyze = useCallback(
     async (kind: "photo" | "text" | "label", payload: { image?: CompressedImage; text?: string; hint?: string }, version = 0) => {
+      if (inFlight.current) return;
+      inFlight.current = true;
       setBusy(true);
       setError(null);
+      setAiFailed(false);
       try {
         const res = await api<{ result: AnalysisResult }>("/api/ai/analyze", {
           body: { kind, lang, text: payload.text, hint: payload.hint, image: payload.image ? { data: payload.image.base64, mimeType: payload.image.mimeType } : undefined },
@@ -121,7 +129,9 @@ function AddInner() {
         setDraft({ source: kind, name: res.result.dish_name, items: res.result.items, analysis: res.result, image: payload.image ?? null, version: version + 1 });
       } catch (e) {
         fail(e);
+        setAiFailed(true);
       } finally {
+        inFlight.current = false;
         setBusy(false);
       }
     },
@@ -221,6 +231,12 @@ function AddInner() {
   const errorBox = error && (
     <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2.5 text-sm text-danger">
       {error}
+      {aiFailed && (
+        <button type="button" onClick={manualDraft} className="mt-1.5 flex items-center gap-1.5 font-semibold underline underline-offset-2">
+          <PenLine size={14} />
+          {t("Elle gir")}
+        </button>
+      )}
     </div>
   );
   const aiNotice = !aiReady && (
@@ -438,7 +454,7 @@ function AddInner() {
     { id: "recipes", label: t("Tariflerim"), icon: <ChefHat size={18} />, el: tile(<ChefHat size={20} />, t("Tariflerim"), t("Kendi ev yemekleriniz"), () => router.push("/recipes")) },
     { id: "eating-out", label: t("Dışarıda yemek"), icon: <UtensilsCrossed size={18} />, el: tile(<UtensilsCrossed size={20} />, t("Dışarıda yemek"), t("Menü fotoğrafından öneri"), () => router.push("/eating-out"), !aiReady) },
     { id: "fridge", label: t("Buzdolabından yemeğe"), icon: <Refrigerator size={18} />, el: tile(<Refrigerator size={20} />, t("Buzdolabından yemeğe"), t("Malzemeleri çek, yemek öner"), () => router.push("/fridge"), !aiReady) },
-    { id: "manual", label: t("Elle gir"), icon: <PenLine size={18} />, el: tile(<PenLine size={20} />, t("Elle gir"), t("Değerleri kendiniz yazın"), () => setDraft({ source: "manual", name: "", items: [blankItem()], analysis: null, image: null, version: 1 })) },
+    { id: "manual", label: t("Elle gir"), icon: <PenLine size={18} />, el: tile(<PenLine size={20} />, t("Elle gir"), t("Değerleri kendiniz yazın"), manualDraft) },
   ];
   const linkItems = [
     { id: "water", label: t("Su"), icon: <Droplets size={18} />, href: `/water?date=${date}` },
