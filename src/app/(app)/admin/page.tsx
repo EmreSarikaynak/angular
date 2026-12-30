@@ -6,10 +6,11 @@ import { BarSeries } from "@/components/charts";
 import { Button, Card, Empty, Field, Input, NumberInput, PageHeader, Segmented, Select, Skeleton, Stat, Switch } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { numberFmt } from "@/lib/i18n";
+import { AdminReports, isOverdue, type ReportsData } from "@/components/admin-reports";
 import { AdminPlans, type PlansData } from "@/components/admin-plans";
 import { featureForKind } from "@/lib/features";
 
-type Tab = "overview" | "users" | "plans" | "ai" | "usage" | "errors";
+type Tab = "overview" | "reports" | "users" | "plans" | "ai" | "usage" | "errors";
 type UserFilter = "all" | "premium" | "free" | "admin";
 
 interface Overview {
@@ -26,6 +27,7 @@ interface AdminUser {
   email_confirmed: boolean;
   onboarded: boolean;
   blocked: boolean;
+  social_banned: boolean;
   daily_ai_limit: number | null;
   is_admin: boolean;
   ai_calls_30d: number;
@@ -105,6 +107,8 @@ export default function AdminPage() {
 
   const overview = useAdmin<Overview>("/api/admin/overview", isAdmin && tab === "overview");
   const users = useAdmin<{ users: AdminUser[]; self_id: string; has_more: boolean }>("/api/admin/users", isAdmin && tab === "users");
+  // Açık şikâyet sayısı sekmede göründüğü için her zaman yüklenir.
+  const reports = useAdmin<ReportsData>("/api/admin/reports", isAdmin);
   const plans = useAdmin<PlansData>("/api/admin/features", isAdmin && tab === "plans");
   const [more, setMore] = useState<AdminUser[]>([]);
   const [moreMeta, setMoreMeta] = useState<{ page: number; has_more: boolean } | null>(null);
@@ -120,6 +124,11 @@ export default function AdminPage() {
   const [test, setTest] = useState<{ ok: boolean; model?: string; latency_ms?: number; error?: string; detail?: string } | null>(null);
   const [testing, setTesting] = useState(false);
   const [query, setQuery] = useState("");
+
+  // Şikâyet bildirimine dokununca doğrudan ilgili sekme açılır (/admin?tab=reports).
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("tab") === "reports") setTab("reports");
+  }, []);
 
   useEffect(() => {
     if (settings.data) setForm(settings.data.settings);
@@ -141,7 +150,7 @@ export default function AdminPage() {
       done?.();
     } catch (e) {
       const code = e instanceof ApiError ? e.code : "";
-      toast(code === "cannot_demote_self" || code === "cannot_delete_self" ? t("Bu işlemi kendi hesabınızda yapamazsınız.") : t("İşlem başarısız oldu."), "error");
+      toast(code === "cannot_demote_self" || code === "cannot_delete_self" || code === "cannot_ban_self" ? t("Bu işlemi kendi hesabınızda yapamazsınız.") : t("İşlem başarısız oldu."), "error");
     }
   }
 
@@ -171,6 +180,7 @@ export default function AdminPage() {
     }
   }
 
+  const openReports = (reports.data?.reports ?? []).filter((r) => r.status === "open");
   const o = overview.data?.overview;
   const allUsers = [...(users.data?.users ?? []), ...more];
   const hasMore = moreMeta ? moreMeta.has_more : !!users.data?.has_more;
@@ -230,12 +240,18 @@ export default function AdminPage() {
   return (
     <div>
       <PageHeader title={t("Yönetim paneli")} subtitle={t("Kişisel sağlık kayıtları bu panelde görüntülenmez.")} />
+      {openReports.length > 0 && tab !== "reports" && (
+        <button type="button" onClick={() => setTab("reports")} className={`mb-4 w-full rounded-xl px-3 py-2 text-left text-sm font-medium ${openReports.some(isOverdue) ? "bg-danger/10 text-danger" : "bg-primary-soft text-primary"}`}>
+          {t("{n} açık şikayet var. 24 saat içinde sonuçlandırılmalı.", { n: openReports.length })}
+        </button>
+      )}
       <Segmented<Tab>
-        className="mb-4"
+        className="mb-4 overflow-x-auto"
         value={tab}
         onChange={setTab}
         options={[
           { value: "overview", label: t("Genel") },
+          { value: "reports", label: openReports.length ? `${t("Şikayetler")} (${openReports.length})` : t("Şikayetler") },
           { value: "users", label: t("Kullanıcılar") },
           { value: "plans", label: t("Planlar") },
           { value: "ai", label: t("Ayarlar") },
@@ -377,6 +393,14 @@ export default function AdminPage() {
                     <Button size="sm" variant="secondary" onClick={() => post("user-update", { user_id: u.id, blocked: !u.blocked }, reloadUsers)}>
                       {u.blocked ? t("Engeli kaldır") : t("YZ erişimini engelle")}
                     </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={u.id === users.data!.self_id && !u.social_banned}
+                      onClick={() => (u.social_banned || confirm(t("Kullanıcı meydan okuma, diyetisyen ve paylaşım özelliklerinden çıkarılsın mı? Etkin bağlantı ve paylaşımları kapanır."))) && post("social-ban", { user_id: u.id, banned: !u.social_banned }, reloadUsers)}
+                    >
+                      {u.social_banned ? t("Paylaşıma yeniden izin ver") : t("Paylaşımdan çıkar")}
+                    </Button>
                     <Button size="sm" variant="secondary" disabled={u.id === users.data!.self_id && u.is_admin} onClick={() => post("user-update", { user_id: u.id, is_admin: !u.is_admin }, reloadUsers)}>
                       {u.is_admin ? t("Yöneticiliği kaldır") : t("Yönetici yap")}
                     </Button>
@@ -400,6 +424,14 @@ export default function AdminPage() {
               {t("Daha fazla yükle")}
             </Button>
           )}
+        </div>
+      )}
+
+      {tab === "reports" && (
+        <div className="space-y-3">
+          {failed(reports.error)}
+          <div className="flex justify-end">{refresh(reports)}</div>
+          <AdminReports data={reports.data} onResolve={(id, decision) => post("report-resolve", { id, decision }, reports.reload)} onUnban={(user_id) => post("social-ban", { user_id, banned: false }, reports.reload)} />
         </div>
       )}
 

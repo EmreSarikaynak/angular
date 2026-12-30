@@ -198,18 +198,19 @@ Toplanan veri türleri (hepsi **kullanıcıya bağlı**, **izleme için kullanı
 | Veri türü | Ne zaman | Not |
 |---|---|---|
 | İletişim bilgisi: e-posta | Hesap açarken | Giriş ve hesap kurtarma |
-| Sağlık ve fitness: beslenme, su, aktivite, kilo ve ölçümler, uyku, ruh hali | Kullanıcı girdikçe | Hesabına kaydedilir |
-| Kullanıcı içeriği: yemek fotoğrafları, notlar | Kullanıcı yüklerse | Fotoğraflar yapay zekâ analizi için gönderilir |
+| Sağlık ve fitness: beslenme, su, aktivite, kilo ve ölçümler, uyku, ruh hali | Kullanıcı girdikçe veya telefonun sağlık uygulamasını bağlarsa (yalnız okuma) | Hesabına kaydedilir; yapay zekâ onayı verilirse özetleri Google Gemini'ye gönderilir |
+| Kullanıcı içeriği: yemek fotoğrafları, notlar | Kullanıcı yüklerse | Yapay zekâ onayı verilirse analiz için Google Gemini'ye gönderilir |
+| Kullanıcı içeriği: meydan okuma başlığı ve görünen ad, diyetisyen adı/unvanı/notları, paylaşım etiketi, şikayetler | Kullanıcı yazarsa | Başkalarına görünür; şikayet, engelleme ve kelime filtresi var |
 | Tanımlayıcılar: kullanıcı kimliği, bildirim cihaz jetonu | Bildirimler açılırsa | Push bildirimi için |
 | Tanılama: hata kayıtları | Hata olursa | Kişisel içerik taşımaz |
 
 - **İzleme (tracking):** Hayır. Reklam SDK'sı ve üçüncü taraf analiz yok (Firebase Analytics kapatıldı).
-- **Üçüncü taraf işleyiciler:** Supabase (veri tabanı ve kimlik doğrulama), Google (Gemini: yapay zekâ analizi, Firebase: bildirim iletimi), Vercel (barındırma).
-- Politika metnindeki veri sorumlusu adı ve iletişim bilgisi (`NEXT_PUBLIC_DATA_CONTROLLER`, `NEXT_PUBLIC_PRIVACY_CONTACT`) Vercel'de tanımlı olmalıdır.
+- **Üçüncü taraf işleyiciler:** Supabase (veri tabanı ve kimlik doğrulama), Google (Gemini: yapay zekâ analizi, Firebase: bildirim iletimi), RevenueCat (abonelik), barındırma sağlayıcısı.
+- Politika metnindeki veri sorumlusu adı ve iletişim bilgisi (`NEXT_PUBLIC_DATA_CONTROLLER`, `NEXT_PUBLIC_PRIVACY_CONTACT`) sunucunun ortam değişkenlerinde tanımlı olmalıdır.
 
 ## Google Play "Veri güvenliği" — önerilen cevaplar
 
-- Veri toplanıyor mu? **Evet.** Paylaşılıyor mu? Yapay zekâ analizi ve barındırma işleyicileri dışında **hayır** (işleyiciler "paylaşım" sayılmaz; yine de Gemini'ye giden fotoğraf/metni politikanızda belirtin).
+- Veri toplanıyor mu? **Evet.** Paylaşılıyor mu? Yapay zekâ analizi ve barındırma işleyicileri dışında **hayır** (işleyiciler "paylaşım" sayılmaz; Gemini'ye giden veriler gizlilik metninde ve ilk kullanımdaki onay ekranında açıklanır).
 - Toplanan türler: E-posta adresi; Sağlık bilgileri (beslenme, kilo, uyku); Fitness bilgileri (aktivite, adım); Fotoğraflar; Kullanıcı kimlikleri; Cihaz kimlikleri (bildirim jetonu); Çökme/tanılama günlükleri.
 - Amaç: uygulama işlevselliği. Reklam ya da pazarlama amacı yok.
 - Aktarım sırasında şifreleme: **Evet.** Silme talebi: **Evet** (uygulama içinden ve e-posta ile).
@@ -217,7 +218,7 @@ Toplanan veri türleri (hepsi **kullanıcıya bağlı**, **izleme için kullanı
 
 ## Yaş derecelendirmesi
 
-Alkollü içeceklerin **kaydı** (kullanıcı kendi içtiği içeceği girer, uygulama alkol önermez) olduğu için anketlerde "alkol referansı: seyrek/hafif" gibi işaretlenebilir; bu genellikle 12+/13+ aralığına yol açar. Kumar, şiddet, cinsel içerik, kullanıcılar arası serbest sohbet yoktur. Anket sorularını göndermeden önce kendiniz okuyup işaretleyin.
+Alkollü içeceklerin **kaydı** (kullanıcı kendi içtiği içeceği girer, uygulama alkol önermez) olduğu için anketlerde "alkol referansı: seyrek/hafif" gibi işaretlenebilir; bu genellikle 12+/13+ aralığına yol açar. Kumar, şiddet, cinsel içerik, kullanıcılar arası serbest sohbet yoktur; kısa kullanıcı içeriği (meydan okuma başlığı ve adı, diyetisyen notu) vardır, "kullanıcı içeriği" sorusuna **Evet** deyin. Anket sorularını göndermeden önce kendiniz okuyup işaretleyin.
 
 ## Apple inceleme notları ve demo hesabı
 

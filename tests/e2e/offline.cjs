@@ -2,6 +2,13 @@
 const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
 const APP = process.env.APP_URL ?? "http://localhost:3000"; // service worker yalnızca güvenli kökende (localhost/HTTPS) çalışır
+/** Profil bölümleri kapalı açılır; içindeki düğmelere erişmek için hepsini açar. */
+async function openSections(page) {
+  await page.getByRole("button", { name: /Verileriniz ve gizlilik|Your data and privacy/ }).waitFor();
+  await page.evaluate(() => document.querySelectorAll('main button[aria-expanded="false"][aria-controls], button[aria-expanded="false"][aria-controls]').forEach((b) => b.click()));
+  await page.waitForTimeout(350);
+}
+
 (async () => {
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "tr-TR" });
@@ -12,7 +19,8 @@ const APP = process.env.APP_URL ?? "http://localhost:3000"; // service worker ya
   await page.getByLabel("Soyad").fill("Demir");
   await page.getByLabel("E-posta").fill(email);
   await page.getByLabel("Şifre").fill("Test-parola-123");
-  await page.getByRole("checkbox").check();
+  await page.getByRole("checkbox", { name: /aydınlatma metnini/ }).check();
+  await page.getByRole("checkbox", { name: /Kullanım koşullarını/ }).check();
   await page.getByRole("button", { name: "Kayıt ol" }).click();
   await page.waitForURL("**/onboarding");
   await page.getByLabel("Doğum tarihi").fill("1990-01-01");
@@ -23,7 +31,7 @@ const APP = process.env.APP_URL ?? "http://localhost:3000"; // service worker ya
   await page.getByLabel("Hedef kilo (kg)").fill("75");
   await page.getByRole("button", { name: "Devam" }).click();
   await page.getByRole("button", { name: "Başla" }).click();
-  await page.getByRole("heading", { name: "Merhaba, Can" }).waitFor();
+  await page.getByRole("heading", { name: /, Can$/u }).waitFor();
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 15000 });
   await page.goto(APP + "/water");
@@ -62,6 +70,7 @@ const APP = process.env.APP_URL ?? "http://localhost:3000"; // service worker ya
   // hesabı temizle
   page.on("dialog", (d) => d.accept());
   await page.goto(APP + "/profile");
+  await openSections(page);
   await page.getByRole("button", { name: "Hesabımı sil", exact: true }).click();
   await page.getByLabel("Onaylamak için SİL yazın").fill("SİL");
   await page.getByRole("button", { name: "Hesabımı kalıcı olarak sil" }).click();

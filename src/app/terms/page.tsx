@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useApp } from "@/components/app-provider";
+import { SAFETY_CONTACT } from "@/lib/consent";
 
 const CONTROLLER = process.env.NEXT_PUBLIC_DATA_CONTROLLER || "";
 const CONTACT = process.env.NEXT_PUBLIC_PRIVACY_CONTACT || "";
@@ -41,8 +42,18 @@ export default function TermsPage() {
         t("Hizmeti iyileştirmek için özellikleri değiştirebilir veya kaldırabiliriz; önemli değişiklikleri uygulama içinde duyururuz."),
       ],
     ],
+    [
+      t("Kullanıcı içeriği ve topluluk kuralları"),
+      [
+        t("Meydan okuma başlığı, görünen ad, diyetisyen adı, unvanı ve notları ile paylaşım etiketleri başka kullanıcılara görünebilir. Paylaştığın içerikten sen sorumlusun."),
+        t("Uygunsuz içeriğe ve kötüye kullanıma sıfır tolerans gösteririz. Hakaret, taciz, tehdit, nefret söylemi, cinsel içerik, yasa dışı içerik, istenmeyen mesaj ve sahte kimlik ya da unvan kullanımı yasaktır."),
+        t("Uygunsuz bulduğun içeriği \"Şikayet et\" ile bildirebilir, kişiyi \"Engelle\" ile engelleyebilirsin. Engellediğin kişinin içeriği hemen gizlenir ve aranızdaki veri paylaşımı kesilir."),
+        t("Şikayetleri 24 saat içinde inceler, kurallara aykırı içeriği kaldırır ve içeriği paylaşan kullanıcıyı paylaşım özelliklerinden çıkarırız; ağır ya da yinelenen ihlallerde hesabını kapatırız."),
+        t("Şikayet ve itirazların için: {email}", { email: SAFETY_CONTACT }),
+      ],
+    ],
     [t("Sorumluluk"), [t("Hizmet olduğu gibi sunulur. Yasaların izin verdiği ölçüde, uygulamanın kullanımından doğan dolaylı zararlardan sorumlu değiliz. Tüketici olarak yasal hakların saklıdır.")]],
-    [t("İletişim"), [t("Sorular için veri sorumlusuna ulaşabilirsin; iletişim bilgileri gizlilik metninde yer alır. Uyuşmazlıklarda Türkiye Cumhuriyeti hukuku uygulanır.")]],
+    [t("İletişim"), [t("Sorular, şikayetler ve talepler için: {email}. Uyuşmazlıklarda Türkiye Cumhuriyeti hukuku uygulanır.", { email: SAFETY_CONTACT })]],
   ];
   return (
     <main className="mx-auto max-w-2xl px-5 py-8">

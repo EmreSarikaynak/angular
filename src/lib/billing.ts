@@ -17,7 +17,7 @@ type Purchases = typeof import("@revenuecat/purchases-capacitor").Purchases;
 let sdk: Purchases | null = null;
 let configuredFor: string | null = null;
 
-const platform = () => (window as unknown as { Capacitor?: { getPlatform?: () => string } }).Capacitor?.getPlatform?.();
+export const platform = () => (window as unknown as { Capacitor?: { getPlatform?: () => string } }).Capacitor?.getPlatform?.();
 
 function apiKey(): string | undefined {
   return platform() === "ios" ? process.env.NEXT_PUBLIC_REVENUECAT_IOS_KEY : process.env.NEXT_PUBLIC_REVENUECAT_ANDROID_KEY;
@@ -101,28 +101,46 @@ export async function loadPlans(userId: string, onStep?: (s: string) => void): P
   });
 }
 
-export type PurchaseResult = "ok" | "cancelled" | "failed";
+/**
+ * Satın alma sonucu. "pending": ödeme mağazada onay bekliyor (ör. aile onayı) ya da sonuç zamanında doğrulanamadı;
+ * bu durumda başarısız denmez, çünkü kullanıcıdan ücret alınmış olabilir.
+ */
+export type PurchaseResult = { status: "ok" | "pending" | "cancelled" } | { status: "failed"; reason: "network" | "not_allowed" | "already_owned" | "in_progress" | "store" | "unknown"; detail: string };
+
+/** RevenueCat hata kodları (PURCHASES_ERROR_CODE); paket yalnızca yerel uygulamada yüklendiği için burada sayı olarak tutulur. */
+const REASONS: Record<string, Extract<PurchaseResult, { status: "failed" }>["reason"]> = { "2": "store", "3": "not_allowed", "5": "store", "6": "already_owned", "7": "already_owned", "10": "network", "13": "already_owned", "15": "in_progress", "32": "network", "35": "network", "40": "already_owned" };
+
+export function purchaseFailure(e: unknown): PurchaseResult {
+  const err = (e ?? {}) as { code?: unknown; message?: unknown; userCancelled?: boolean | null };
+  const code = String(err.code ?? "");
+  if (err.userCancelled || code === "1") return { status: "cancelled" };
+  if (code === "20") return { status: "pending" };
+  const message = String(err.message ?? "unknown");
+  // Mağaza penceresi açıldıktan sonra yanıt gelmediyse sonuç bilinmiyordur; başarısız sayılmaz.
+  if (message === "timeout:purchase") return { status: "pending" };
+  return { status: "failed", reason: message.startsWith("timeout:") ? "network" : (REASONS[code] ?? "unknown"), detail: [code, message].filter(Boolean).join(" · ") };
+}
 
 export async function buy(userId: string, planId: string): Promise<PurchaseResult> {
-  const box = await initBilling(userId);
-  if (!box) return "failed";
-  const p = box.p;
-  const offerings = await p.getOfferings();
-  const pkg = offerings.current?.availablePackages.find((k) => k.identifier === planId);
-  if (!pkg) return "failed";
   try {
-    const { customerInfo } = await p.purchasePackage({ aPackage: pkg });
-    return customerInfo.entitlements.active[ENTITLEMENT] ? "ok" : "failed";
+    const box = await initBilling(userId);
+    if (!box) return { status: "failed", reason: "store", detail: "billing_unavailable" };
+    const offerings = await withTimeout(box.p.getOfferings(), 20_000, "offerings");
+    const pkg = offerings.current?.availablePackages.find((k) => k.identifier === planId);
+    if (!pkg) return { status: "failed", reason: "store", detail: "package_not_found" };
+    // Süre uzun tutulur: kullanıcı mağaza penceresinde parola girebilir ya da ödeme yöntemi ekleyebilir.
+    const { customerInfo } = await withTimeout(box.p.purchasePackage({ aPackage: pkg }), 300_000, "purchase");
+    // Ödeme tamamlandı ama hak henüz görünmüyorsa kullanıcıya "başarısız" denip ikinci kez ödeme yaptırılmaz.
+    return { status: customerInfo.entitlements.active[ENTITLEMENT] ? "ok" : "pending" };
   } catch (e) {
-    return (e as { userCancelled?: boolean }).userCancelled ? "cancelled" : "failed";
+    return purchaseFailure(e);
   }
 }
 
 export async function restore(userId: string): Promise<boolean> {
   const box = await initBilling(userId);
-  if (!box) return false;
-  const p = box.p;
-  const { customerInfo } = await p.restorePurchases();
+  if (!box) throw new Error("billing_unavailable");
+  const { customerInfo } = await withTimeout(box.p.restorePurchases(), 60_000, "restore");
   return !!customerInfo.entitlements.active[ENTITLEMENT];
 }
 

@@ -4,6 +4,7 @@ import { adminClient, authenticate, json, type AuthContext } from "../supabase/s
 import { getSettings, type AppSettings } from "../settings";
 import { geminiConfigured } from "./gemini";
 import { isPremium } from "../billing/entitlement";
+import { activeAiConsent } from "../consent-server";
 import { checkFeature, featureForKind, resolveFeature } from "../features";
 
 export interface Quota {
@@ -18,7 +19,8 @@ export type GuardResult =
 
 /**
  * Her yapay zekâ isteğinden önce çalışır:
- * kimlik doğrulama → engel kontrolü → dakikalık hız limiti → günlük kullanım limiti.
+ * kimlik doğrulama → açık onay → engel kontrolü → dakikalık hız limiti → günlük kullanım limiti.
+ * Geçerli onay yoksa (hiç verilmemiş, geri alınmış, eski sürüm ya da doğrulanamıyor) Gemini'ye hiçbir şey gönderilmez.
  * Sayaçlar veritabanındaki ai_usage tablosundan okunduğu için sunucusuz ortamda da tutarlıdır.
  */
 export async function guardAi(req: Request, kind: string): Promise<GuardResult> {
@@ -28,6 +30,8 @@ export async function guardAi(req: Request, kind: string): Promise<GuardResult> 
   const settings = await getSettings();
   if (!settings.ai_enabled) return { ok: false, response: json({ error: "ai_disabled" }, 503) };
   if (!geminiConfigured()) return { ok: false, response: json({ error: "ai_not_configured" }, 503) };
+
+  if (!(await activeAiConsent(auth.user.id))) return { ok: false, response: json({ error: "ai_consent_required" }, 403) };
 
   const db = adminClient();
   const { data: lim } = await db.from("user_limits").select("daily_ai_limit, blocked").eq("user_id", auth.user.id).maybeSingle();

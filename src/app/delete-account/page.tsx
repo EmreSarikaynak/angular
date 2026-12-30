@@ -24,6 +24,7 @@ export default function DeleteAccountPage() {
         t("Tüm kayıtların: öğünler, su ve içecekler, takviyeler, aktivite, uyku, ruh hali, ölçümler, oruç, dolap envanteri, öğün planları ve tarifler."),
         t("Yemek fotoğrafların, asistan sohbet geçmişin, diyetisyen bağlantıların, meydan okuma katılımların ve bildirim cihaz kayıtların."),
         t("Uygulamadaki abonelik kaydın."),
+        t("Yapay zekâ onayın, kullanım koşulları kabulün, engellediğin kişiler ve hakkındaki şikayet kayıtları."),
       ],
     ],
     [
@@ -31,6 +32,7 @@ export default function DeleteAccountPage() {
       [
         t("Kimliğinle ilişkisi kesilmiş kullanım sayaçları ve hata kayıtları (kim olduğun bilgisi olmadan) hizmetin güvenliği ve maliyet takibi için saklanabilir."),
         t("Yapay zekâ analiz sonuçlarının önbelleği kullanıcı kimliği içermez ve en fazla önbellek süresi boyunca tutulur."),
+        t("Başka bir kullanıcının içeriği hakkında yaptığın şikayet, kimliğinle ilişkisi kesilerek ve açıklaman silinerek saklanabilir."),
         t("Satın alma kayıtların Google Play ya da Apple tarafından kendi politikalarına göre saklanır."),
       ],
     ],

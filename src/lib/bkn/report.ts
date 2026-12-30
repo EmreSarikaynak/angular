@@ -3,6 +3,7 @@ import { adminClient } from "../supabase/server";
 import { addDays, ageFrom } from "../dates";
 import { activityStats, adherence, avg, dayRows, topFoods } from "../stats";
 import { localParts } from "./notify";
+import { forOthers } from "../moderation/words";
 import type { Activity, BodyMeasurement, DailyLog, FoodEntry, HealthRing, Profile, WaterLog } from "../types";
 
 const r1 = (n: number) => Math.round(n * 10) / 10;
@@ -19,6 +20,7 @@ export interface ReportScope {
  * Bir kullanıcının salt okunur raporu (paylaşım bağlantısı ve diyetisyen paneli için).
  * Yalnızca kapsamda izin verilen bölümler eklenir; e-posta, doğum tarihi, fotoğraflar, notlar,
  * sohbet geçmişi ve döngü kayıtları hiçbir zaman dahil edilmez.
+ * Serbest metinler (ad, yemek adı, özel alerji) başkasına gösterildiği için uygunsuz kelime filtresinden geçer.
  * Çağıran taraf erişim yetkisini (geçerli bağlantı / etkin danışan ilişkisi) ÖNCEDEN doğrulamalıdır.
  */
 export async function buildReport(link: ReportScope) {
@@ -44,7 +46,7 @@ export async function buildReport(link: ReportScope) {
 
 
   return {
-      first_name: p.first_name,
+      first_name: forOthers(p.first_name),
       from,
       to,
       language: p.language,
@@ -55,8 +57,8 @@ export async function buildReport(link: ReportScope) {
         height_cm: p.height_cm,
         goal: p.goal,
         activity_level: p.activity_level,
-        allergies: p.allergies,
-        diet_preferences: p.diet_preferences,
+        allergies: p.allergies.map((a) => forOthers(a)),
+        diet_preferences: p.diet_preferences.map((d) => forOthers(d)),
         targets: { kcal: p.kcal_target, protein_g: p.protein_target_g, carbs_g: p.carbs_target_g, fat_g: p.fat_target_g, water_ml: p.water_target_ml, steps: p.steps_target },
         ...(link.include_body ? { start_weight_kg: p.start_weight_kg, weight_kg: p.weight_kg, target_weight_kg: p.target_weight_kg } : {}),
       },
@@ -78,8 +80,8 @@ export async function buildReport(link: ReportScope) {
           steps: r.steps,
           ...(link.include_wellbeing ? { sleep_hours: r.daily?.sleep_hours ?? null, mood: r.daily?.mood ?? null, energy: r.daily?.energy ?? null, stress: r.daily?.stress ?? null } : {}),
         })),
-      top_foods: topFoods(foods.filter((f) => f.meal !== "drink"), 8).byCount.map((f) => ({ name: f.name, count: f.count, kcal: Math.round(f.kcal) })),
-      meals: link.include_meals ? foods.sort((a, b) => a.consumed_at.localeCompare(b.consumed_at)).map((f) => ({ date: f.entry_date, meal: f.meal, name: f.name, grams: f.grams == null ? null : Number(f.grams), kcal: Math.round(f.kcal), protein_g: f.protein_g })) : null,
+      top_foods: topFoods(foods.filter((f) => f.meal !== "drink"), 8).byCount.map((f) => ({ name: forOthers(f.name), count: f.count, kcal: Math.round(f.kcal) })),
+      meals: link.include_meals ? foods.sort((a, b) => a.consumed_at.localeCompare(b.consumed_at)).map((f) => ({ date: f.entry_date, meal: f.meal, name: forOthers(f.name), grams: f.grams == null ? null : Number(f.grams), kcal: Math.round(f.kcal), protein_g: f.protein_g })) : null,
       weights: link.include_body ? (body.data ?? []).filter((b) => b.weight_kg != null).map((b) => ({ date: b.entry_date, weight_kg: Number(b.weight_kg), bmi: b.bmi == null ? null : Number(b.bmi), waist_cm: b.waist_cm == null ? null : Number(b.waist_cm), body_fat_pct: b.body_fat_pct == null ? null : Number(b.body_fat_pct) })) : null,
     };
 }

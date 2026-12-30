@@ -5,6 +5,19 @@ export function errorText(code: string, t: (s: string, v?: Record<string, string
       return t("İnternet bağlantısı yok. Yapay zekâ analizi için bağlantı gerekir; elle kayıt ekleyebilirsiniz.");
     case "unauthorized":
       return t("Oturumunuzun süresi doldu. Lütfen yeniden giriş yapın.");
+    case "ai_consent_required":
+    case "ai_consent_declined":
+      return t("Yapay zekâ özellikleri için onay vermediniz; hiçbir veri gönderilmedi. Elle kayıt ekleyebilir ya da Profil › Verileriniz ve gizlilik bölümünden onay verebilirsiniz.");
+    case "inappropriate_content":
+      return t("Bu metin uygunsuz ifade içeriyor. Lütfen değiştirip tekrar deneyin.");
+    case "terms_required":
+      return t("Devam etmek için güncel kullanım koşullarını kabul etmelisiniz.");
+    case "social_banned":
+      return t("Hesabınız, topluluk kurallarının ihlali nedeniyle paylaşım özelliklerine kapatıldı. İtiraz için: info@secesta.com");
+    case "too_many_reports":
+      return t("Bugün çok fazla şikayet gönderdiniz. Lütfen yarın tekrar deneyin ya da info@secesta.com adresine yazın.");
+    case "content_not_found":
+      return t("Bu içerik artık görüntülenemiyor.");
     case "rate_limited":
       return t("Çok hızlı istek gönderdiniz. Bir dakika sonra tekrar deneyin.");
     case "daily_limit":
@@ -40,4 +53,9 @@ export function errorText(code: string, t: (s: string, v?: Record<string, string
     default:
       return t("Bir hata oluştu. Lütfen tekrar deneyin.");
   }
+}
+
+/** Paylaşılan içerik uçlarının (meydan okuma, diyetisyen, paylaşım) ortak hataları; başka kodda null döner. */
+export function contentErrorText(code: string, t: (s: string, v?: Record<string, string | number>) => string): string | null {
+  return ["inappropriate_content", "terms_required", "social_banned", "too_many_reports", "content_not_found"].includes(code) ? errorText(code, t) : null;
 }

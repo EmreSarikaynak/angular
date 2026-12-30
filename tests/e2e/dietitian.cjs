@@ -25,7 +25,8 @@ async function signUp(ctx, first, last, email) {
   await page.getByLabel("Soyad").fill(last);
   await page.getByLabel("E-posta").fill(email);
   await page.getByLabel("Şifre").fill("Test-parola-123");
-  await page.getByRole("checkbox").check();
+  await page.getByRole("checkbox", { name: /aydınlatma metnini/ }).check();
+  await page.getByRole("checkbox", { name: /Kullanım koşullarını/ }).check();
   await page.getByRole("button", { name: "Kayıt ol" }).click();
   await page.waitForURL("**/onboarding");
   await page.getByLabel("Doğum tarihi").fill("1990-03-10");
@@ -36,7 +37,7 @@ async function signUp(ctx, first, last, email) {
   await page.getByLabel("Hedef kilo (kg)").fill("64");
   await page.getByRole("button", { name: "Devam" }).click();
   await page.getByRole("button", { name: "Başla" }).click();
-  await page.getByRole("heading", { name: `Merhaba, ${first}` }).waitFor();
+  await page.getByRole("heading", { name: new RegExp(`, ${first}$`) }).waitFor();
   return page;
 }
 
@@ -94,6 +95,7 @@ async function signUp(ctx, first, last, email) {
   await dietitian.getByLabel("Yeni not").fill("Öğle öğünleri çok iyi; akşam proteinini biraz artıralım.");
   await dietitian.getByRole("button", { name: "Notu kaydet" }).click();
   await dietitian.getByText("Not kaydedildi.").waitFor();
+  await dietitian.waitForFunction(() => document.querySelector("textarea")?.value === "");
   await dietitian.getByLabel("Yeni not").fill("ÖZEL: iki hafta sonra kontrol");
   await dietitian.getByRole("switch", { name: "Danışan da görsün" }).click();
   await dietitian.getByText("Yalnızca ben göreyim").waitFor();
@@ -119,6 +121,7 @@ async function signUp(ctx, first, last, email) {
   ok("danışan bir bölümü kapatınca diyetisyenin raporundan kalktı");
 
   // 6. Danışan paylaşımı bitirir
+  const { data: link } = await service.from("dietitian_clients").select("id").eq("client_id", prof.id).single();
   await client.getByRole("button", { name: "Paylaşımı bitir" }).click();
   await client.getByText("Paylaşım sonlandırıldı.").waitFor();
   assert.equal(await client.getByText("Dyt. Elif Demir").count(), 0);
@@ -126,7 +129,7 @@ async function signUp(ctx, first, last, email) {
   await dietitian.getByText("Bu danışana erişiminiz yok").waitFor();
   await dietitian.goto(APP + "/dietitian");
   await dietitian.getByText("Henüz danışanınız yok").waitFor();
-  assert.equal((await service.from("dietitian_notes").select("id")).data.length, 0, "notlar silinmedi");
+  assert.equal((await service.from("dietitian_notes").select("id").eq("link_id", link.id)).data.length, 0, "notlar silinmedi");
   ok("danışan paylaşımı bitirince diyetisyenin erişimi ve notları kaldırıldı");
 
   for (const e of [dEmail, cEmail]) {

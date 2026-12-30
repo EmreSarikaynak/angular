@@ -4,7 +4,9 @@ import Link from "next/link";
 import { ChevronRight, MessageSquareText, Stethoscope } from "lucide-react";
 import { useApp } from "./app-provider";
 import { Button, Card, Field, Input, Switch } from "./ui";
+import { ContentActions } from "./content-actions";
 import { api, ApiError } from "@/lib/api";
+import { contentErrorText } from "@/lib/errors";
 
 interface MyDietitian {
   link_id: string;
@@ -27,13 +29,14 @@ function useMyDietitians() {
   useEffect(() => {
     void load();
   }, [load]);
-  return { list, setList };
+  return { list, setList, reload: load };
 }
 
 /** Danışan tarafı: diyetisyene kodla bağlanma, paylaşılan bölümleri yönetme, notları okuma. */
 export function MyDietitian() {
   const { t, lang, toast, online } = useApp();
-  const { list, setList } = useMyDietitians();
+  const { list, setList, reload } = useMyDietitians();
+  const blockEffect = t("Paylaşım hemen sona erer, kayıtlarınızı artık göremez ve hakkınızdaki notları silinir. Yeniden bağlanamazsınız.");
   const [code, setCode] = useState("");
   const [meals, setMeals] = useState(true);
   const [body, setBody] = useState(true);
@@ -50,7 +53,7 @@ export function MyDietitian() {
     } catch (e) {
       const c = e instanceof ApiError ? e.code : "";
       toast(
-        c === "dietitian_not_found" ? t("Bu kodla bir diyetisyen bulunamadı.") : c === "already_connected" ? t("Bu diyetisyene zaten bağlısınız.") : c === "cannot_connect_self" ? t("Kendi kodunuzla bağlanamazsınız.") : c === "too_many_dietitians" ? t("En fazla 3 diyetisyene bağlanabilirsiniz.") : t("İşlem tamamlanamadı. Lütfen tekrar deneyin."),
+        contentErrorText(c, t) ?? (c === "dietitian_not_found" ? t("Bu kodla bir diyetisyen bulunamadı.") : c === "already_connected" ? t("Bu diyetisyene zaten bağlısınız.") : c === "cannot_connect_self" ? t("Kendi kodunuzla bağlanamazsınız.") : c === "too_many_dietitians" ? t("En fazla 3 diyetisyene bağlanabilirsiniz.") : t("İşlem tamamlanamadı. Lütfen tekrar deneyin.")),
         "error",
       );
       return false;
@@ -84,9 +87,12 @@ export function MyDietitian() {
                 {[d.title, t("{d} tarihinden beri bağlı", { d: dt(d.since) })].filter(Boolean).join(" · ")}
               </p>
             </div>
+            <div className="flex shrink-0 items-center gap-1">
             <Button size="sm" variant="secondary" disabled={busy} onClick={() => confirm(t("{name} ile paylaşım sonlandırılsın mı? Kayıtlarınızı artık göremez ve hakkınızdaki notları silinir.", { name: d.name })) && send({ action: "end", link_id: d.link_id }, t("Paylaşım sonlandırıldı."))}>
               {t("Paylaşımı bitir")}
             </Button>
+            <ContentActions type="dietitian_profile" id={d.link_id} name={d.name} blockEffect={blockEffect} onDone={reload} />
+            </div>
           </div>
           <div className="space-y-2.5 rounded-xl bg-surface-2 p-3">
             <p className="text-xs font-semibold text-muted">{t("Diyetisyeninizin gördükleri")}</p>
@@ -106,7 +112,10 @@ export function MyDietitian() {
                 {d.notes.map((n) => (
                   <li key={n.id} className="rounded-xl border border-border p-3">
                     <p className="whitespace-pre-wrap text-sm">{n.content}</p>
-                    <p className="mt-1 text-[11px] text-muted">{dt(n.created_at)}</p>
+                    <div className="mt-1 flex items-center justify-between">
+                      <p className="text-[11px] text-muted">{dt(n.created_at)}</p>
+                      <ContentActions type="dietitian_note" id={n.id} name={t("{name} notu", { name: d.name })} blockEffect={blockEffect} onDone={reload} className="-my-1.5" />
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -151,7 +160,7 @@ export function MyDietitian() {
 /** Ana sayfa: diyetisyenin son 14 gündeki en yeni notu. */
 export function DietitianNoteCard() {
   const { t } = useApp();
-  const { list } = useMyDietitians();
+  const { list, reload } = useMyDietitians();
   const [cutoff] = useState(() => Date.now() - 14 * 86_400_000);
   const latest = (list ?? [])
     .flatMap((d) => d.notes.map((n) => ({ ...n, name: d.name })))
@@ -159,8 +168,8 @@ export function DietitianNoteCard() {
     .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
   if (!latest) return null;
   return (
-    <Card>
-      <Link href="/sharing" className="flex items-start gap-3">
+    <Card className="flex items-start gap-1">
+      <Link href="/sharing" className="flex min-w-0 flex-1 items-start gap-3">
         <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-primary-soft text-primary">
           <Stethoscope size={18} />
         </span>
@@ -170,6 +179,14 @@ export function DietitianNoteCard() {
         </div>
         <ChevronRight size={18} className="mt-1 shrink-0 text-muted" />
       </Link>
+      <ContentActions
+        type="dietitian_note"
+        id={latest.id}
+        name={t("{name} notu", { name: latest.name })}
+        blockEffect={t("Paylaşım hemen sona erer, kayıtlarınızı artık göremez ve hakkınızdaki notları silinir. Yeniden bağlanamazsınız.")}
+        onDone={reload}
+        className="-mr-2 -mt-1"
+      />
     </Card>
   );
 }

@@ -27,6 +27,8 @@ const eslintConfig = defineConfig([
     "capacitor.config.ts",
     "scripts/**",
     "tests/**",
+    // Ekran görüntüsü betikleri (Node; uygulama kodu değil).
+    "store/**",
   ]),
 ]);
 

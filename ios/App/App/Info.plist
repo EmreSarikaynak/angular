@@ -23,11 +23,13 @@
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>NSCameraUsageDescription</key>
-	<string>BKNY, yemeğinizin fotoğrafını çekip besin değerlerini hesaplamak ve barkod okumak için kamerayı kullanır.</string>
+	<string>BKNY, yemek, etiket, menü ve buzdolabı fotoğrafı çekip besin değerlerini hesaplamak ve barkod okumak için kamerayı kullanır.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>BKNY, galerinizden seçtiğiniz yemek fotoğrafını analiz etmek için fotoğraflarınıza erişir.</string>
+	<string>BKNY, galerinizden seçtiğiniz yemek, etiket, menü, buzdolabı ve sağlık halkası görüntülerini analiz etmek için fotoğraflarınıza erişir.</string>
 	<key>NSHealthShareUsageDescription</key>
 	<string>BKNY, adım, hareket, egzersiz, uyku ve kilo verilerinizi Sağlık uygulamasından (Apple Watch dahil) yalnızca okuyarak günlük özetlerinize ekler. Verileriniz reklam için kullanılmaz.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>BKNY, Sağlık uygulamasına veri yazmaz. Sağlık verileriniz yalnızca adım, hareket, egzersiz, uyku ve kilo özetleriniz için okunur.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<!-- Yalnızca bildirim için Firebase kullanılır; Analytics verisi toplanmaz. -->

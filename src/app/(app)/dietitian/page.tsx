@@ -4,7 +4,8 @@ import Link from "next/link";
 import { AlertCircle, ChevronRight, Copy, Stethoscope, Users } from "lucide-react";
 import { useApp } from "@/components/app-provider";
 import { Button, Card, Empty, Field, Input, PageHeader, Segmented, Skeleton, Stat } from "@/components/ui";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
+import { contentErrorText } from "@/lib/errors";
 import { daysBetween, formatShort, toDateKey } from "@/lib/dates";
 import { GOAL_LABELS, label } from "@/lib/i18n/labels";
 
@@ -51,8 +52,8 @@ export default function DietitianPage() {
     try {
       setData(await api<Overview>("/api/dietitian", { body: { action: "enable", display_name: name.trim(), title: title.trim() || undefined } }));
       toast(t("Diyetisyen paneliniz hazır."));
-    } catch {
-      toast(t("Kaydedilemedi."), "error");
+    } catch (e) {
+      toast(contentErrorText(e instanceof ApiError ? e.code : "", t) ?? t("Kaydedilemedi."), "error");
     } finally {
       setBusy(false);
     }

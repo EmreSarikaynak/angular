@@ -3,14 +3,19 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { Session } from "@supabase/supabase-js";
 import { supabase, supabaseConfigured } from "@/lib/supabase/client";
 import { clearLocalData, flush, pendingCount, setStoreUser, subscribe } from "@/lib/data/store";
-import { api } from "@/lib/api";
+import { api, setAiConsentGate } from "@/lib/api";
 import { nativePushDisable } from "@/lib/native-push";
 import { translate, type Vars } from "@/lib/i18n";
 import type { Lang, Profile, Theme } from "@/lib/types";
+import { AiConsentSheet } from "./ai-consent-sheet";
 
 export interface RuntimeConfig {
   ai_available: boolean;
   blocked: boolean;
+  /** Güncel sürüme verilmiş, geri alınmamış yapay zekâ onayı var mı? */
+  ai_consent: boolean;
+  ai_consent_at: string | null;
+  terms_accepted: boolean;
   quota: { limit: number; used: number; remaining: number };
   premium?: boolean;
   owner?: boolean;
@@ -42,7 +47,9 @@ interface AppState {
   setTheme: (t: Theme) => void;
   saveProfile: (patch: Partial<Profile>) => Promise<void>;
   reloadProfile: () => Promise<void>;
-  refreshConfig: () => Promise<void>;
+  refreshConfig: () => Promise<RuntimeConfig | null>;
+  /** Onay ekranını açar (onay zaten varsa hemen true döner). */
+  askAiConsent: () => Promise<boolean>;
   toast: (text: string, kind?: Toast["kind"]) => void;
   signOut: () => Promise<void>;
 }
@@ -172,25 +179,64 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const refreshConfig = useCallback(async () => {
     try {
-      setConfig(await api<RuntimeConfig>("/api/config"));
+      const next = await api<RuntimeConfig>("/api/config");
+      setConfig(next);
+      return next;
     } catch {
       /* çevrimdışı ya da sunucu yapılandırılmamış: YZ özellikleri kapalı görünür */
+      return null;
     }
   }, []);
+
+  // Yapay zekâ açık onayı: aynı anda birden çok istek gelse de tek ekran açılır, hepsi aynı yanıtı bekler.
+  const [consentOpen, setConsentOpen] = useState(false);
+  const consentWaiters = useRef<((ok: boolean) => void)[]>([]);
+  const consentGiven = config?.ai_consent;
+  const gateConsent = useCallback(
+    async (force: boolean) => {
+      // Durum henüz bilinmiyorsa (yapılandırma yüklenmedi) istek gönderilmeden önce sunucudan öğrenilir.
+      // O da alınamazsa karar sunucunundur: onay yoksa isteği reddeder ve ekran yine açılır.
+      const given = force ? false : (consentGiven ?? (await refreshConfig())?.ai_consent);
+      if (given !== false) return true;
+      return new Promise<boolean>((resolve) => {
+        consentWaiters.current.push(resolve);
+        setConsentOpen(true);
+      });
+    },
+    [consentGiven, refreshConfig],
+  );
+  const closeConsent = useCallback(
+    (ok: boolean) => {
+      setConsentOpen(false);
+      if (ok) {
+        setConfig((c) => (c ? { ...c, ai_consent: true, ai_consent_at: new Date().toISOString() } : c));
+        void refreshConfig();
+      }
+      for (const resolve of consentWaiters.current.splice(0)) resolve(ok);
+    },
+    [refreshConfig],
+  );
+  useEffect(() => {
+    setAiConsentGate(gateConsent);
+    return () => setAiConsentGate(null);
+  }, [gateConsent]);
+  const askAiConsent = useCallback(() => gateConsent(consentGiven !== true), [gateConsent, consentGiven]);
 
   useEffect(() => {
     setStoreUser(userId);
     setProfileLoaded(false);
+    // Hesap değişince önceki hesabın onay durumu kullanılmaz.
+    setConfig(null);
     if (!userId) {
+      closeConsent(false);
       setProfile(null);
-      setConfig(null);
       return;
     }
     setPending(pendingCount());
     void reloadProfile();
     void refreshConfig();
     void flush();
-  }, [userId, reloadProfile, refreshConfig]);
+  }, [userId, reloadProfile, refreshConfig, closeConsent]);
 
   useEffect(() => {
     if (online && userId) void flush();
@@ -235,13 +281,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const t = useCallback((text: string, vars?: Vars) => translate(lang, text, vars), [lang]);
 
   const value = useMemo<AppState>(
-    () => ({ ready, session, profile, profileLoaded, lang, theme, online, pending, config, t, setLang, setTheme, saveProfile, reloadProfile, refreshConfig, toast, signOut }),
-    [ready, session, profile, profileLoaded, lang, theme, online, pending, config, t, setLang, setTheme, saveProfile, reloadProfile, refreshConfig, toast, signOut],
+    () => ({ ready, session, profile, profileLoaded, lang, theme, online, pending, config, t, setLang, setTheme, saveProfile, reloadProfile, refreshConfig, askAiConsent, toast, signOut }),
+    [ready, session, profile, profileLoaded, lang, theme, online, pending, config, t, setLang, setTheme, saveProfile, reloadProfile, refreshConfig, askAiConsent, toast, signOut],
   );
 
   return (
     <Ctx.Provider value={value}>
       {children}
+      <AiConsentSheet open={consentOpen} t={t} lang={lang} onClose={closeConsent} />
       <div className="bt-toasts pointer-events-none fixed inset-x-0 top-3 z-[100] flex flex-col items-center gap-2 px-4" aria-live="polite">
         {toasts.map((x) => (
           <div

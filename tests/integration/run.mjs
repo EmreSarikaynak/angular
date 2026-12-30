@@ -4,6 +4,7 @@
 //   node --env-file=.env.local tests/integration/run.mjs
 import { createClient } from "@supabase/supabase-js";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 const APP = process.env.APP_URL ?? "http://127.0.0.1:3000";
 const URL_ = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -24,9 +25,13 @@ async function test(name, fn) {
   }
 }
 
-async function makeUser(email) {
+const consentSrc = readFileSync("src/lib/consent.ts", "utf8");
+const AI_VERSION = /AI_CONSENT_VERSION = "([^"]+)"/.exec(consentSrc)[1];
+const TERMS_VERSION = /TERMS_VERSION = "([^"]+)"/.exec(consentSrc)[1];
+
+async function makeUser(email, { terms = true } = {}) {
   const db = createClient(URL_, ANON, { auth: { persistSession: false } });
-  const { data, error } = await db.auth.signUp({ email, password: "Test-parola-123", options: { data: { first_name: "Test", last_name: "Kullanıcı" } } });
+  const { data, error } = await db.auth.signUp({ email, password: "Test-parola-123", options: { data: { first_name: "Test", last_name: "Kullanıcı", ...(terms ? { terms_version: TERMS_VERSION } : {}) } } });
   assert.ifError(error);
   assert.ok(data.session, "oturum açılmalı");
   return { db, id: data.user.id, token: data.session.access_token, email };
@@ -35,6 +40,7 @@ const call = async (path, user, body, method) => {
   const res = await fetch(APP + path, { method: method ?? (body ? "POST" : "GET"), headers: { ...(user ? { Authorization: `Bearer ${user.token}` } : {}), "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
   return { status: res.status, json: await res.json().catch(() => ({})) };
 };
+const grantAi = async (user) => assert.equal((await call("/api/consent", user, { action: "ai-grant", version: AI_VERSION, lang: "tr" })).status, 200);
 const mockCalls = async () => Number(await (await fetch("http://127.0.0.1:8787/__calls")).text());
 const entry = (o = {}) => ({ entry_date: "2026-11-20", meal: "lunch", name: "Mercimek çorbası", kcal: 155, protein_g: 9, carbs_g: 22, fat_g: 3.5, ...o });
 
@@ -151,6 +157,64 @@ await test("yönetim yanıtları kişisel sağlık verisi içermez", async () =>
 await test("yönetici Gemini bağlantı testi", async () => {
   const r = await call("/api/admin/test-ai", ADMIN, {});
   assert.equal(r.json.ok, true);
+});
+
+console.log("API: yapay zekâ açık onayı");
+const tinyImage = { data: jpeg.toString("base64").repeat(3), mimeType: "image/jpeg" };
+const AI_REQUESTS = [
+  ["/api/ai/analyze", { kind: "photo", image: tinyImage, lang: "tr" }],
+  ["/api/ai/analyze", { kind: "label", image: tinyImage, lang: "tr" }],
+  ["/api/ai/analyze", { kind: "text", text: `onaysız bilinmeyen yemek ${stamp}`, lang: "tr" }],
+  ["/api/ai/assistant", { message: "Merhaba", today: "2026-11-20", lang: "tr" }],
+  ["/api/ai/weekly-letter", { today: "2026-11-20", lang: "tr" }],
+  ["/api/ai/rings", { image: tinyImage, lang: "tr" }],
+  ["/api/ai/menu", { image: tinyImage, remaining_kcal: 600, remaining_protein_g: 40, lang: "tr" }],
+  ["/api/ai/recipes", { remaining_kcal: 600, remaining_protein_g: 40, focus: "high_protein", lang: "tr" }],
+  ["/api/ai/fridge", { mode: "scan", location: "fridge", today: "2026-11-20", images: [tinyImage], lang: "tr" }],
+  ["/api/ai/fridge", { mode: "suggest", inventory: [{ name: "Yoğurt", location: "fridge", days_left: 3 }], lang: "tr" }],
+  ["/api/ai/meal-plan", { lang: "tr" }],
+];
+const refusedWithoutCall = async (user, label) => {
+  await service.from("profiles").update({ kcal_target: 2000 }).eq("id", user.id); // öğün planı hedef ister
+  const before = await mockCalls();
+  for (const [path, body] of AI_REQUESTS) {
+    const r = await call(path, user, body);
+    assert.deepEqual([r.status, r.json.error], [403, "ai_consent_required"], `${label} ${path} ${JSON.stringify(r.json)}`);
+  }
+  assert.equal(await mockCalls(), before, "onaysız Gemini çağrıldı");
+};
+await test("onay yokken hiçbir uç Gemini'ye veri göndermez; yapay zekâ dışı uçlar çalışır", async () => {
+  const cfg = await call("/api/config", A);
+  assert.deepEqual([cfg.json.ai_consent, cfg.json.ai_consent_at, cfg.json.terms_accepted], [false, null, true]);
+  await refusedWithoutCall(A, "onaysız");
+  assert.equal((await service.from("ai_usage").select("id").eq("user_id", A.id)).data.length, 0, "onaysız istek kotadan düştü");
+  const local = await call("/api/ai/analyze", A, { kind: "text", text: "150 g haşlanmış patates, simit 100 gr", lang: "tr" });
+  assert.deepEqual([local.status, local.json.local], [200, true], JSON.stringify(local.json));
+  assert.equal((await call("/api/challenges", A)).status, 200);
+});
+await test("onay tarih ve sürümle saklanır; eski sürüm reddedilir; tarayıcı kendine onay yazamaz", async () => {
+  assert.equal((await call("/api/consent", null, { action: "ai-grant", version: AI_VERSION, lang: "tr" })).status, 401);
+  assert.equal((await call("/api/consent", A, { action: "ai-grant", version: "eski", lang: "tr" })).status, 409);
+  assert.ok((await A.db.from("ai_consents").insert({ user_id: A.id, version: AI_VERSION })).error, "tarayıcı onay yazdı");
+  await grantAi(A);
+  await grantAi(A);
+  const { data } = await A.db.from("ai_consents").select("*");
+  assert.equal(data.length, 1, "aynı onay iki kez kaydedildi");
+  assert.deepEqual([data[0].version, data[0].language, data[0].revoked_at], [AI_VERSION, "tr", null]);
+  assert.equal((await B.db.from("ai_consents").select("*")).data.length, 0, "başkasının onayı okundu");
+  const cfg = await call("/api/config", A);
+  assert.equal(cfg.json.ai_consent, true);
+  assert.equal(cfg.json.ai_consent_at, data[0].created_at);
+});
+await test("onay geri alınınca ya da metin sürümü eskiyince gönderim hemen durur; geçmiş korunur", async () => {
+  assert.equal((await call("/api/consent", A, { action: "ai-revoke" })).status, 200);
+  await refusedWithoutCall(A, "geri alınmış");
+  await service.from("ai_consents").insert({ user_id: A.id, version: "2020-01-01" });
+  await refusedWithoutCall(A, "eski sürüm");
+  await grantAi(A);
+  const { data } = await service.from("ai_consents").select("revoked_at").eq("user_id", A.id);
+  assert.deepEqual([data.length, data.filter((c) => !c.revoked_at).length], [3, 1]);
+  await grantAi(B);
 });
 
 console.log("API: yapay zekâ");
@@ -281,7 +345,7 @@ await test("hesap silme onaysız reddedilir", async () => {
 await test("hesabı sil: tüm veriler kalıcı olarak silinir", async () => {
   await A.db.storage.from("meal-photos").upload(photoPath, jpeg, { contentType: "image/jpeg" });
   assert.equal((await call("/api/account/delete", A, { scope: "account", confirm: true })).status, 200);
-  for (const t of ["profiles", "food_entries", "daily_logs", "chat_messages"]) {
+  for (const t of ["profiles", "food_entries", "daily_logs", "chat_messages", "ai_consents", "terms_acceptances"]) {
     const col = t === "profiles" ? "id" : "user_id";
     assert.equal((await service.from(t).select("*").eq(col, A.id)).data.length, 0, t);
   }
@@ -295,6 +359,8 @@ await test("hesabı sil: tüm veriler kalıcı olarak silinir", async () => {
 console.log("BKNY: takviyeler, halkalar, tarifler, hatırlatmalar");
 const C = await makeUser(`c${stamp}@example.com`);
 const D = await makeUser(`d${stamp}@example.com`);
+await grantAi(C);
+await grantAi(D);
 const { createECDH, randomBytes } = await import("node:crypto");
 const pushHits = async () => JSON.parse(await (await fetch("https://127.0.0.1:8789/__hits")).text());
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"; // yalnızca bu test betiğinin sahte push sunucusunu okuması için
@@ -379,7 +445,11 @@ await test("oruç, plan ve paylaşım tabloları yalnızca sahibine açık", asy
   assert.ok((await C.db.from("supplements").insert({ name: "x", times: ["09:00"], stock_count: -3 })).error);
 });
 await test("haftalık öğün planı: 7 gün + alışveriş listesi, profilsiz kullanıcıya 400", async () => {
+  assert.equal((await call("/api/ai/meal-plan", C, { lang: "tr" })).json.error, "premium_required");
+  const premium = (user, on) => call("/api/admin/user-update", ADMIN, { user_id: user.id, premium_override: on });
+  await premium(C, true);
   const r = await call("/api/ai/meal-plan", C, { lang: "tr", note: "akşamları hafif" });
+  await premium(C, false);
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.equal(r.json.result.days.length, 7);
   assert.equal(r.json.result.days[0].meals.length, 4);
@@ -506,12 +576,13 @@ await test("meydan okuma: oluştur, kodla katıl, yalnızca ad ve gün sayısı 
   chCode = made.json.challenges[0].join_code;
   chId = made.json.challenges[0].id;
   assert.match(chCode, /^[A-Z2-9]{8}$/);
-  assert.deepEqual(made.json.challenges[0].members, [{ name: "Cem", progress: 1, me: true }]);
+  const bare = (list) => list.map(({ id, ...m }) => (assert.match(id, /^[0-9a-f-]{36}$/), m));
+  assert.deepEqual(bare(made.json.challenges[0].members), [{ name: "Cem", progress: 1, me: true }]);
   assert.equal((await call("/api/challenges", D, { action: "join", code: "ZZZZ2222", display_name: "Deniz" })).status, 404);
   const joined = await call("/api/challenges", D, { action: "join", code: chCode.toLowerCase(), display_name: "Deniz" });
   assert.equal(joined.status, 200, JSON.stringify(joined.json));
   const view = joined.json.challenges[0];
-  assert.deepEqual(view.members, [{ name: "Cem", progress: 1, me: false }, { name: "Deniz", progress: 0, me: true }]);
+  assert.deepEqual(bare(view.members), [{ name: "Cem", progress: 1, me: false }, { name: "Deniz", progress: 0, me: true }]);
   assert.equal(view.is_owner, false);
   const text = JSON.stringify(joined.json);
   for (const secret of [C.id, C.email, "GizliSoyad", "Paylaşılan çorba", "kcal", "protein_g"]) assert.ok(!text.includes(secret), `${secret} sızdı`);
@@ -624,7 +695,148 @@ await test("danışan paylaşımı bitirince erişim kesilir ve notlar silinir; 
   assert.equal((await call("/api/dietitian", D, { action: "end", link_id: again.json.dietitians[0].link_id })).status, 200);
   assert.equal((await call("/api/dietitian", C)).json.dietitians.length, 0);
 });
+
+console.log("Topluluk güvenliği: filtre, şikâyet, engelleme, moderasyon");
+const mod = (user, body) => call("/api/moderation", user, body);
+const F = await makeUser(`f${stamp}@example.com`, { terms: false });
+await test("şikâyet ve engelleme tabloları tarayıcıya kapalı", async () => {
+  for (const t of ["user_blocks", "content_reports"]) {
+    const r = await C.db.from(t).select("*").limit(1);
+    assert.ok(r.error || r.data.length === 0, `${t} okunabildi`);
+    assert.ok((await C.db.from(t).insert({ blocker_id: C.id, blocked_id: D.id })).error, t);
+  }
+  assert.equal((await call("/api/moderation", null)).status, 401);
+  assert.equal((await mod(null, { action: "block", type: "challenge_title", id: C.id })).status, 401);
+  assert.equal((await call("/api/admin/reports", C)).status, 403);
+});
+await test("koşulları kabul etmeyen kullanıcı içerik paylaşamaz; kabul edince paylaşır", async () => {
+  const body = { action: "create", title: "Su haftası", metric: "logging", days: 7, display_name: "Fatma" };
+  assert.equal((await call("/api/config", F)).json.terms_accepted, false);
+  assert.deepEqual([(await call("/api/challenges", F, body)).json.error, (await call("/api/dietitian", F, { action: "enable", display_name: "Fatma" })).json.error], ["terms_required", "terms_required"]);
+  assert.equal((await call("/api/consent", F, { action: "terms-accept", version: "eski" })).status, 409);
+  assert.equal((await call("/api/consent", F, { action: "terms-accept", version: TERMS_VERSION })).status, 200);
+  assert.equal((await call("/api/config", F)).json.terms_accepted, true);
+});
+await test("uygunsuz kelimeler sunucuda reddedilir (TR + EN)", async () => {
+  const ch = { action: "create", title: "Su haftası", metric: "logging", days: 7, display_name: "Cem" };
+  for (const bad of [{ ...ch, title: "siktir git" }, { ...ch, display_name: "fuck you" }]) {
+    const r = await call("/api/challenges", C, bad);
+    assert.deepEqual([r.status, r.json.error], [422, "inappropriate_content"]);
+  }
+  assert.equal((await call("/api/dietitian", E, { action: "enable", display_name: "Orospu" })).json.error, "inappropriate_content");
+  assert.equal((await call("/api/dietitian", E, { action: "enable", display_name: "Ece", title: "sh1t" })).json.error, "inappropriate_content");
+  const share = await call("/api/share", C, { label: "bitch", days: 7, valid_days: 7, include_meals: true, include_body: true, include_wellbeing: true });
+  assert.equal(share.json.error, "inappropriate_content", JSON.stringify(share.json));
+});
+let cardId, dMember, cMember;
+await test("meydan okuma: şikâyet yalnızca gören kişiden; engel iki yönlü gizler ve yeniden katılmayı önler", async () => {
+  const made = await call("/api/challenges", C, { action: "create", title: "Adım haftası", metric: "logging", days: 7, display_name: "Cem" });
+  const code = made.json.challenges[0].join_code;
+  cardId = made.json.challenges[0].id;
+  await call("/api/challenges", D, { action: "join", code, display_name: "Deniz" });
+  const view = (await call("/api/challenges", D)).json.challenges[0];
+  cMember = view.members.find((m) => m.name === "Cem").id;
+  dMember = view.members.find((m) => m.me).id;
+  const report = { action: "report", type: "challenge_member", id: cMember, reason: "offensive", details: "rahatsız edici" };
+  assert.equal((await mod(E, report)).status, 404, "içeriği görmeyen şikâyet edebildi");
+  assert.equal((await mod(D, { ...report, id: dMember })).json.error, "own_content");
+  assert.equal((await mod(D, report)).status, 200);
+  assert.equal((await mod(D, report)).status, 200, "yinelenen şikâyet hata vermemeli");
+  assert.equal((await service.from("content_reports").select("id").eq("content_id", cMember)).data.length, 1, "aynı açık şikâyet iki kez yazıldı");
+  assert.equal((await call("/api/challenges", D)).json.challenges[0].members.length, 2, "yalnızca şikâyet, içeriği gizlememeli");
+  assert.equal((await mod(D, { action: "block", type: "challenge_title", id: cardId })).status, 200);
+  const d = (await call("/api/challenges", D)).json.challenges[0];
+  assert.deepEqual([d.title, d.members.map((m) => m.name)], [null, ["Deniz"]]);
+  const c = (await call("/api/challenges", C)).json.challenges[0];
+  assert.deepEqual([c.title, c.members.map((m) => m.name)], ["Adım haftası", ["Cem"]]);
+  await call("/api/challenges", D, { action: "leave", id: cardId });
+  assert.equal((await call("/api/challenges", D, { action: "join", code, display_name: "Deniz" })).status, 404);
+  const list = await call("/api/moderation", D);
+  assert.deepEqual(list.json.blocks.map((b) => b.label), ["Cem"]);
+  assert.ok(!JSON.stringify(list.json).includes(C.id), "engellenenin kimliği sızdı");
+  assert.equal((await mod(C, { action: "unblock", id: list.json.blocks[0].id })).status, 404, "başkası engeli kaldırdı");
+  assert.equal((await mod(D, { action: "unblock", id: list.json.blocks[0].id })).json.blocks.length, 0);
+  assert.equal((await call("/api/challenges", D, { action: "join", code, display_name: "Deniz" })).status, 200);
+});
+await test("diyetisyeni engelleyince erişim hemen kesilir, notlar silinir, yeniden bağlanılamaz", async () => {
+  const sec = { include_meals: true, include_body: true, include_wellbeing: true };
+  const link = (await call("/api/dietitian", C, { action: "connect", code: dCode, consent: true, ...sec })).json.dietitians[0].link_id;
+  assert.equal((await call("/api/dietitian", D, { action: "note", link_id: link, content: "siktir git", visible_to_client: true })).json.error, "inappropriate_content");
+  await call("/api/dietitian", D, { action: "note", link_id: link, content: "Bol su için.", visible_to_client: true });
+  const note = (await call("/api/dietitian", C)).json.dietitians[0].notes[0];
+  assert.equal((await mod(D, { action: "report", type: "dietitian_client", id: link, reason: "spam" })).status, 200);
+  assert.equal((await mod(C, { action: "report", type: "dietitian_note", id: note.id, reason: "harassment", block: true })).status, 200);
+  assert.equal((await call(`/api/dietitian/client/${link}`, D)).status, 404, "engellenen diyetisyen veriyi görüyor");
+  assert.equal((await call("/api/dietitian", C)).json.dietitians.length, 0);
+  assert.equal((await service.from("dietitian_notes").select("id").eq("link_id", link)).data.length, 0);
+  assert.equal((await call("/api/dietitian", C, { action: "connect", code: dCode, consent: true, ...sec })).status, 404);
+  const rep = (await service.from("content_reports").select("snapshot").eq("content_id", note.id).single()).data;
+  assert.equal(rep.snapshot, "Bol su için.", "şikâyet edilen metin saklanmadı");
+});
+await test("paylaşım bağlantısı: oturumsuz şikâyet, oturumlu engel, uygunsuz ad gizlenir", async () => {
+  const link = await call("/api/share", C, { label: "Koçum", days: 7, valid_days: 7, include_meals: true, include_body: true, include_wellbeing: true });
+  const token = link.json.token;
+  assert.equal((await call(`/api/share/${token}`, F)).status, 200);
+  assert.equal((await mod(null, { action: "report", type: "shared_report", id: token, reason: "offensive" })).status, 200);
+  assert.equal((await mod(null, { action: "report", type: "shared_report", id: "x".repeat(43), reason: "offensive" })).status, 404);
+  assert.equal((await mod(F, { action: "block", type: "shared_report", id: token })).status, 200);
+  assert.equal((await call(`/api/share/${token}`, F)).status, 404);
+  const open = await call(`/api/share/${token}`, null);
+  assert.equal(open.status, 200);
+  assert.ok(!JSON.stringify(open.json).includes(C.id), "sahibin kimliği sızdı");
+  await C.db.from("profiles").update({ first_name: "Fuck" }).eq("id", C.id);
+  assert.equal((await call(`/api/share/${token}`, null)).json.first_name, "•••", "uygunsuz ad gösterildi");
+  await C.db.from("profiles").update({ first_name: "Cem" }).eq("id", C.id);
+});
+await test("yönetici: içerik kaldırır, kullanıcıyı çıkarır, yeniden izin verir", async () => {
+  const all = (await call("/api/admin/reports", ADMIN)).json.reports;
+  const mine = all.find((r) => r.content_id === cMember);
+  assert.deepEqual([mine.snapshot, mine.reason, mine.details, mine.reporter, mine.reported, mine.status], ["Cem", "offensive", "rahatsız edici", D.email, C.email, "open"]);
+  await service.from("user_blocks").delete().neq("id", F.id);
+  assert.equal((await call("/api/admin/report-resolve", C, { id: mine.id, decision: "remove" })).status, 403);
+  assert.equal((await call("/api/admin/report-resolve", ADMIN, { id: mine.id, decision: "remove" })).status, 200);
+  assert.ok((await call("/api/challenges", D)).json.challenges[0].members.some((m) => m.name === "•••"));
+  const shared = all.find((r) => r.content_type === "shared_report");
+  assert.equal(shared.reporter, null);
+  assert.equal((await call("/api/admin/report-resolve", ADMIN, { id: shared.id, decision: "ban" })).status, 200);
+  assert.deepEqual((await call("/api/challenges", D)).json.challenges[0].members.map((m) => m.name), ["Deniz"]);
+  assert.equal((await call("/api/challenges", C, { action: "create", title: "x", metric: "logging", days: 7, display_name: "Cem" })).json.error, "social_banned");
+  assert.equal((await call("/api/config", C)).status, 200, "çıkarılan kullanıcı kendi verisine erişebilmeli");
+  assert.equal((await service.from("share_links").select("id").eq("user_id", C.id).is("revoked_at", null)).data.length, 0);
+  assert.equal((await call("/api/admin/social-ban", ADMIN, { user_id: ADMIN.id, banned: true })).json.error, "cannot_ban_self");
+  assert.equal((await call("/api/admin/social-ban", ADMIN, { user_id: C.id, banned: false })).status, 200);
+  assert.equal((await call("/api/challenges", D)).json.challenges[0].members.length, 2);
+  const note = all.find((r) => r.content_type === "dietitian_note");
+  assert.equal((await call("/api/admin/report-resolve", ADMIN, { id: note.id, decision: "dismiss" })).status, 200);
+});
+await test("hesap silme: engel, kabul ve hakkındaki şikâyetler silinir; gönderdiği şikâyet anonimleşir", async () => {
+  await mod(D, { action: "report", type: "challenge_member", id: cMember, reason: "other", details: "gizli açıklama", block: true });
+  assert.equal((await call("/api/account/delete", D, { scope: "account", confirm: true })).status, 200);
+  assert.equal((await service.from("user_blocks").select("id").or(`blocker_id.eq.${D.id},blocked_id.eq.${D.id}`)).data.length, 0);
+  assert.equal((await service.from("terms_acceptances").select("id").eq("user_id", D.id)).data.length, 0);
+  assert.equal((await service.from("content_reports").select("id").eq("reported_user_id", D.id)).data.length, 0);
+  const { data } = await service.from("content_reports").select("reporter_id, details").eq("content_id", cMember);
+  assert.ok(data.length >= 2 && data.every((r) => r.reporter_id === null && r.details === null), JSON.stringify(data));
+});
+await test("abonelik webhook'u: sırasız olay yok sayılır, silinmiş hesap hata vermez, aktarım taşınır", async () => {
+  const hook = async (event) => (await fetch(`${APP}/api/billing/webhook`, { method: "POST", headers: { Authorization: `Bearer ${process.env.REVENUECAT_WEBHOOK_SECRET}`, "Content-Type": "application/json" }, body: JSON.stringify({ event }) })).status;
+  const now = Date.now();
+  const base = { app_user_id: E.id, product_id: "bkny_premium_monthly", store: "APP_STORE" };
+  const status = async (id) => (await service.from("subscriptions").select("status").eq("user_id", id).maybeSingle()).data?.status;
+  assert.equal(await hook({ ...base, type: "RENEWAL", expiration_at_ms: now + 86_400_000, event_timestamp_ms: now - 1000 }), 200);
+  assert.equal((await call("/api/config", E)).json.premium, true);
+  assert.equal(await hook({ ...base, type: "EXPIRATION", expiration_at_ms: now - 5000, event_timestamp_ms: now - 5000 }), 200);
+  assert.equal(await status(E.id), "active", "eski olay yeni durumu ezdi");
+  assert.equal(await hook({ type: "TRANSFER", transferred_from: [E.id], transferred_to: [F.id], event_timestamp_ms: now }), 200);
+  assert.deepEqual([await status(E.id), await status(F.id)], ["expired", "active"]);
+  assert.equal(await hook({ ...base, app_user_id: "00000000-0000-4000-8000-000000000001", type: "RENEWAL", expiration_at_ms: now + 1000, event_timestamp_ms: now }), 200);
+});
+await service.from("content_reports").delete().is("reporter_id", null);
+await service.auth.admin.deleteUser(F.id);
 await service.auth.admin.deleteUser(E.id);
+// Sonraki bildirim testleri için D hesabı yeniden oluşturulur (yukarıda silindi).
+Object.assign(D, await makeUser(`d2${stamp}@example.com`));
+await service.from("profiles").update({ reminder_enabled: false }).eq("id", D.id);
 
 console.log("Mobil uygulama bildirimleri (FCM)");
 const GOOD = `GOODTOKEN-${stamp}-abcdefghijklmnop`;

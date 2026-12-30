@@ -4,10 +4,12 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, Eye, EyeOff, Trash2 } from "lucide-react";
 import { useApp } from "@/components/app-provider";
+import { ContentActions } from "@/components/content-actions";
 import { SharedReportView, type Shared } from "@/components/shared-report";
 import { Button, Card, Empty, PageHeader, Segmented, Skeleton, Switch, Textarea } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { formatShort } from "@/lib/dates";
+import { contentErrorText } from "@/lib/errors";
 
 interface Note {
   id: string;
@@ -52,8 +54,8 @@ function ClientInner() {
       toast(done);
       await load();
       return true;
-    } catch {
-      toast(t("İşlem tamamlanamadı. Lütfen tekrar deneyin."), "error");
+    } catch (e) {
+      toast(contentErrorText(e instanceof ApiError ? e.code : "", t) ?? t("İşlem tamamlanamadı. Lütfen tekrar deneyin."), "error");
       return false;
     } finally {
       setBusy(false);
@@ -83,7 +85,18 @@ function ClientInner() {
 
   return (
     <div className="mx-auto max-w-4xl">
-      <PageHeader title={[r.first_name, r.last_name].filter(Boolean).join(" ") || t("Danışan")} subtitle={`${formatShort(r.from, lang)} – ${formatShort(r.to, lang)} · ${t("Bağlantı")}: ${formatShort(data.since.slice(0, 10), lang)}`} back={back} />
+      <PageHeader title={[r.first_name, r.last_name].filter(Boolean).join(" ") || t("Danışan")} subtitle={`${formatShort(r.from, lang)} – ${formatShort(r.to, lang)} · ${t("Bağlantı")}: ${formatShort(data.since.slice(0, 10), lang)}`}
+        back={back}
+        action={
+          <ContentActions
+            type="dietitian_client"
+            id={id}
+            name={[r.first_name, r.last_name].filter(Boolean).join(" ") || t("Danışan")}
+            blockEffect={t("Bağlantı hemen sona erer; danışanın kayıtlarını göremezsiniz ve size yeniden bağlanamaz.")}
+            onDone={(blocked) => blocked && router.replace("/dietitian")}
+          />
+        }
+      />
       <Segmented className="mb-3" value={days} onChange={setDays} options={[{ value: "7", label: t("Son 7 gün") }, { value: "30", label: t("Son 30 gün") }, { value: "90", label: t("Son 90 gün") }]} />
       <p className="mb-4 text-xs text-muted">
         {t("Danışanın izin verdiği bölümler")}: {[t("günlük özetler"), s.meals && t("öğün ayrıntıları"), s.body && t("vücut ölçümleri"), s.wellbeing && t("uyku ve ruh hali")].filter(Boolean).join(", ")}

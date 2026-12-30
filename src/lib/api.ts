@@ -10,8 +10,40 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Yapay zekâ onay kapısı (AppProvider kaydeder). `/api/ai/*` isteklerinden ÖNCE çağrılır; onay yoksa onay
+ * ekranını açar ve kullanıcının yanıtını bekler. Böylece yeni eklenen bir yapay zekâ ekranı da kapsanır.
+ * Asıl denetim sunucudadır (bkz. src/lib/ai/guard.ts).
+ */
+type ConsentGate = (force: boolean) => Promise<boolean>;
+let aiConsentGate: ConsentGate | null = null;
+export function setAiConsentGate(gate: ConsentGate | null) {
+  aiConsentGate = gate;
+}
+
+type ApiInit = { method?: string; body?: unknown; signal?: AbortSignal; timeoutMs?: number };
+
 /** Kendi backend'imize kimlik doğrulamalı istek. Mobil (native) istemci de aynı sözleşmeyi kullanabilir. */
-export async function api<T = unknown>(path: string, init?: { method?: string; body?: unknown; signal?: AbortSignal; timeoutMs?: number }): Promise<T> {
+export async function api<T = unknown>(path: string, init?: ApiInit): Promise<T> {
+  if (!path.startsWith("/api/ai/")) return request<T>(path, init);
+  const ensure = async (force: boolean) => {
+    if (aiConsentGate && !(await aiConsentGate(force))) throw new ApiError("ai_consent_declined", 0);
+    if (init?.signal?.aborted) throw new ApiError("cancelled", 0);
+  };
+  // Yazılı kayıt önce sunucudaki besin tablosunda aranır (Gemini çağrılmaz); onay yalnızca sunucu isterse sorulur.
+  const mayBeLocal = path === "/api/ai/analyze" && (init?.body as { kind?: string } | undefined)?.kind === "text";
+  if (!mayBeLocal) await ensure(false);
+  try {
+    return await request<T>(path, init);
+  } catch (e) {
+    // Onay başka bir cihazda geri alınmış ya da metin sürümü değişmiş: bir kez sorulup istek yinelenir.
+    if (!(e instanceof ApiError) || e.code !== "ai_consent_required" || !aiConsentGate) throw e;
+    await ensure(true);
+    return request<T>(path, init);
+  }
+}
+
+async function request<T>(path: string, init?: ApiInit): Promise<T> {
   const { data } = await supabase().auth.getSession();
   const token = data.session?.access_token;
   if (!token) throw new ApiError("unauthorized", 401);

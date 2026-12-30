@@ -7,6 +7,7 @@ import { generate, geminiConfigured, GeminiError } from "@/lib/ai/gemini";
 import { thinkingFor } from "@/lib/ai/analyze";
 import { isOwner } from "@/lib/billing/entitlement";
 import { isActive } from "@/lib/billing/revenuecat";
+import { banFromSocial, removeContent, unbanFromSocial, type ContentType } from "@/lib/moderation/server";
 import { AI_FEATURES, APP_FEATURES, resolveFeature } from "@/lib/features";
 
 /** Duyuru bildirimi yanıttan sonra (after) gönderilir; işlev süresi buna yetmeli. */
@@ -18,7 +19,8 @@ type CountRow = { user_id: string; foods: number; waters: number; activities: nu
 /**
  * Yönetim API'si. Her istekte yönetici yetkisi sunucuda doğrulanır.
  * Bu uçlar kişisel sağlık kayıtlarını (öğünler, ölçümler, notlar, fotoğraflar) ASLA döndürmez;
- * yalnızca hesap bilgisi, kullanım sayaçları ve sistem verileri sunulur.
+ * yalnızca hesap bilgisi, kullanım sayaçları ve sistem verileri sunulur. Tek istisna: kullanıcıların şikâyet
+ * ettiği metin (başlık, görünen ad, diyetisyen notu) incelenmek üzere şikâyet kaydında görünür.
  */
 async function requireAdmin(req: Request) {
   const auth = await authenticate(req);
@@ -53,7 +55,7 @@ export async function GET(req: Request, ctx: RouteContext<"/api/admin/[action]">
         db.rpc("admin_usage_by_user", { days: 30 }),
         db.from("subscriptions").select("user_id, status, product_id, store, period_end, will_renew").in("user_id", ids),
         // Yeni sütun/fonksiyonlar migration ile gelir; henüz uygulanmadıysa liste yine de açılır.
-        db.from("user_limits").select("user_id, premium_override, premium_note").in("user_id", ids),
+        db.from("user_limits").select("user_id, premium_override, premium_note, social_banned_at").in("user_id", ids),
         db.rpc("admin_usage_by_user_kind", { days: 30 }),
         db.rpc("admin_activity_counts"),
       ]);
@@ -86,6 +88,7 @@ export async function GET(req: Request, ctx: RouteContext<"/api/admin/[action]">
           email_confirmed: !!u.email_confirmed_at,
           onboarded: !!p?.onboarded_at,
           blocked: !!l?.blocked,
+          social_banned: !!ov?.social_banned_at,
           daily_ai_limit: l?.daily_ai_limit ?? null,
           is_admin: !!admins?.find((a) => a.user_id === u.id),
           ai_calls_30d: Number(us?.calls ?? 0),
@@ -149,6 +152,30 @@ export async function GET(req: Request, ctx: RouteContext<"/api/admin/[action]">
       const { data } = await db.from("error_logs").select("id, user_id, source, message, detail, created_at").order("created_at", { ascending: false }).limit(200);
       return json({ errors: data ?? [] });
     }
+
+    if (action === "reports") {
+      // Önce açık şikâyetler (en eskisi üstte: 24 saatlik süre), sonra sonuçlananlar.
+      const cols = "id, reporter_id, reported_user_id, content_type, content_id, snapshot, reason, details, status, resolved_at, created_at";
+      const [open, closed] = await Promise.all([
+        db.from("content_reports").select(cols).eq("status", "open").order("created_at").limit(200),
+        db.from("content_reports").select(cols).neq("status", "open").order("resolved_at", { ascending: false }).limit(50),
+      ]);
+      if (open.error || closed.error) throw new Error((open.error ?? closed.error)!.message);
+      const rows = [...(open.data ?? []), ...(closed.data ?? [])];
+      const ids = [...new Set(rows.flatMap((r) => [r.reported_user_id, r.reporter_id]).filter((x): x is string => !!x))];
+      const [bans, emails] = await Promise.all([
+        db.from("user_limits").select("user_id").in("user_id", ids).not("social_banned_at", "is", null),
+        Promise.all(ids.map(async (id) => [id, (await db.auth.admin.getUserById(id)).data.user?.email ?? null] as const)).then((e) => new Map(e)),
+      ]);
+      return json({
+        reports: rows.map(({ reporter_id, ...r }) => ({
+          ...r,
+          reporter: reporter_id ? (emails.get(reporter_id) ?? null) : null,
+          reported: emails.get(r.reported_user_id) ?? null,
+          reported_banned: !!bans.data?.some((b) => b.user_id === r.reported_user_id),
+        })),
+      });
+    }
     return json({ error: "not_found" }, 404);
   } catch (e) {
     await logError("admin", (e as Error).message, { action }, gate.auth.user.id);
@@ -201,6 +228,30 @@ export async function POST(req: Request, ctx: RouteContext<"/api/admin/[action]"
         const r = is_admin ? await db.from("admins").upsert({ user_id }) : await db.from("admins").delete().eq("user_id", user_id);
         if (r.error) throw new Error(r.error.message);
       }
+      return json({ ok: true });
+    }
+
+    if (action === "report-resolve") {
+      const p = z.object({ id: z.string().uuid(), decision: z.enum(["remove", "ban", "dismiss"]) }).safeParse(body);
+      if (!p.success) return json({ error: "bad_request" }, 400);
+      const { data: r, error } = await db.from("content_reports").select("content_type, content_id, reported_user_id").eq("id", p.data.id).maybeSingle();
+      if (error) throw new Error(error.message);
+      if (!r) return json({ error: "not_found" }, 404);
+      if (p.data.decision === "ban" && r.reported_user_id === gate.auth.user.id) return json({ error: "cannot_ban_self" }, 400);
+      if (p.data.decision !== "dismiss") await removeContent(r.content_type as ContentType, r.content_id);
+      if (p.data.decision === "ban") await banFromSocial(r.reported_user_id);
+      // Aynı içerik için bekleyen diğer şikâyetler de aynı kararla kapanır.
+      const status = { remove: "removed", ban: "banned", dismiss: "dismissed" }[p.data.decision];
+      const done = await db.from("content_reports").update({ status, resolved_at: new Date().toISOString(), resolved_by: gate.auth.user.id }).eq("content_type", r.content_type).eq("content_id", r.content_id).or(`status.eq.open,id.eq.${p.data.id}`);
+      if (done.error) throw new Error(done.error.message);
+      return json({ ok: true });
+    }
+
+    if (action === "social-ban") {
+      const p = z.object({ user_id: z.string().uuid(), banned: z.boolean() }).safeParse(body);
+      if (!p.success) return json({ error: "bad_request" }, 400);
+      if (p.data.banned && p.data.user_id === gate.auth.user.id) return json({ error: "cannot_ban_self" }, 400);
+      await (p.data.banned ? banFromSocial : unbanFromSocial)(p.data.user_id);
       return json({ ok: true });
     }
 

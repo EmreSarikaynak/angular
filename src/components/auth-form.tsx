@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { TERMS_VERSION } from "@/lib/consent";
 import { supabase, supabaseConfigured } from "@/lib/supabase/client";
 import { useApp } from "./app-provider";
 import { Button, Field, Input } from "./ui";
@@ -28,6 +29,7 @@ export function AuthForm({ mode }: { mode: Mode }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [consent, setConsent] = useState(false);
+  const [terms, setTerms] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
@@ -54,6 +56,7 @@ export function AuthForm({ mode }: { mode: Mode }) {
       if (password.length < 8) return setError(t("Şifre en az 8 karakter olmalı."));
     }
     if (mode === "register" && !consent) return setError(t("Devam etmek için aydınlatma metnini onaylamalısınız."));
+    if (mode === "register" && !terms) return setError(t("Devam etmek için kullanım koşullarını kabul etmelisiniz."));
     setBusy(true);
     try {
       const sb = supabase();
@@ -65,7 +68,7 @@ export function AuthForm({ mode }: { mode: Mode }) {
         const { data, error } = await sb.auth.signUp({
           email: email.trim(),
           password,
-          options: { data: { first_name: firstName.trim(), last_name: lastName.trim(), language: lang }, emailRedirectTo: `${location.origin}/` },
+          options: { data: { first_name: firstName.trim(), last_name: lastName.trim(), language: lang, terms_version: TERMS_VERSION }, emailRedirectTo: `${location.origin}/` },
         });
         if (error) throw error;
         if (data.session) router.replace("/onboarding");
@@ -126,6 +129,17 @@ export function AuthForm({ mode }: { mode: Mode }) {
                 {t("Gizlilik ve KVKK aydınlatma metnini")}
               </Link>{" "}
               {t("okudum; sağlık verilerimin bu uygulamada işlenmesine açık rıza veriyorum.")}
+            </span>
+          </label>
+        )}
+        {mode === "register" && (
+          <label className="flex items-start gap-2 text-xs text-muted">
+            <input type="checkbox" checked={terms} onChange={(e) => setTerms(e.target.checked)} className="mt-0.5 h-4 w-4 accent-[var(--primary)]" />
+            <span>
+              <Link href="/terms" className="font-medium text-primary underline" target="_blank">
+                {t("Kullanım koşullarını")}
+              </Link>{" "}
+              {t("kabul ediyorum; uygunsuz içeriğe ve kötüye kullanıma sıfır tolerans gösterildiğini biliyorum.")}
             </span>
           </label>
         )}

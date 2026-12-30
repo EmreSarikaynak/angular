@@ -1,6 +1,7 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { authenticate, json, userClient } from "@/lib/supabase/server";
+import { contentGate, hashShareToken } from "@/lib/moderation/server";
+import { authenticate, json, logError, userClient } from "@/lib/supabase/server";
 
 const request = z.object({
   label: z.string().trim().max(80).optional(),
@@ -11,8 +12,6 @@ const request = z.object({
   include_wellbeing: z.boolean(),
 });
 
-const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
-
 /**
  * Salt okunur paylaşım bağlantısı oluşturur. Gizli belirteç yalnızca bu yanıtta döner;
  * veritabanında özeti saklanır, bu yüzden bağlantı sonradan yeniden gösterilemez.
@@ -22,6 +21,13 @@ export async function POST(req: Request) {
   if (!auth) return json({ error: "unauthorized" }, 401);
   const parsed = request.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return json({ error: "bad_request" }, 400);
+  try {
+    const refused = await contentGate(auth.user, [parsed.data.label]);
+    if (refused) return refused;
+  } catch (e) {
+    await logError("share", (e as Error).message, null, auth.user.id);
+    return json({ error: "server_error" }, 500);
+  }
   const db = userClient(auth.token);
   const { count } = await db.from("share_links").select("id", { count: "exact", head: true }).is("revoked_at", null).gt("expires_at", new Date().toISOString());
   if ((count ?? 0) >= 5) return json({ error: "too_many_links" }, 409);
@@ -30,7 +36,7 @@ export async function POST(req: Request) {
   const { valid_days, label, ...rest } = parsed.data;
   const { data, error } = await db
     .from("share_links")
-    .insert({ ...rest, label: label || null, token_hash: hashToken(token), expires_at: new Date(Date.now() + valid_days * 86_400_000).toISOString() })
+    .insert({ ...rest, label: label || null, token_hash: hashShareToken(token), expires_at: new Date(Date.now() + valid_days * 86_400_000).toISOString() })
     .select("id, expires_at")
     .single();
   if (error) return json({ error: "server_error" }, 500);

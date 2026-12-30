@@ -16,6 +16,13 @@ const errors = [];
 let step = 0;
 const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, "0")} ${name}`);
 
+/** Profil bölümleri kapalı açılır; içindeki düğmelere erişmek için hepsini açar. */
+async function openSections(page) {
+  await page.getByRole("button", { name: /Verileriniz ve gizlilik|Your data and privacy/ }).waitFor();
+  await page.evaluate(() => document.querySelectorAll('main button[aria-expanded="false"][aria-controls], button[aria-expanded="false"][aria-controls]').forEach((b) => b.click()));
+  await page.waitForTimeout(350);
+}
+
 (async () => {
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ ...devices["iPhone 13"], locale: "tr-TR", timezoneId: "Europe/Istanbul", acceptDownloads: true });
@@ -67,7 +74,10 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, "0")} ${nam
   await page.getByLabel("Şifre").fill(password);
   await page.getByRole("button", { name: "Kayıt ol" }).click();
   await page.getByText("aydınlatma metnini onaylamalısınız").waitFor();
-  await page.getByRole("checkbox").check();
+  await page.getByRole("checkbox", { name: /aydınlatma metnini/ }).check();
+  await page.getByRole("button", { name: "Kayıt ol" }).click();
+  await page.getByText("kullanım koşullarını kabul etmelisiniz").waitFor();
+  await page.getByRole("checkbox", { name: /Kullanım koşullarını/ }).check();
   await page.getByRole("button", { name: "Kayıt ol" }).click();
   await page.waitForURL("**/onboarding");
   ok("kayıt formu doğrulama yapar ve hesabı oluşturur");
@@ -92,7 +102,7 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, "0")} ${nam
   await page.getByText(/^1350\b/).waitFor();
   await shot("02-onboarding-hedefler");
   await page.getByRole("button", { name: "Başla" }).click();
-  await page.getByRole("heading", { name: "Merhaba, Ayşe" }).waitFor();
+  await page.getByRole("heading", { name: /, Ayşe$/u }).waitFor();
   await page.getByText("Bugün henüz kayıt yok").waitFor();
   await shot("03-ana-sayfa-bos");
   ok("başlangıç sihirbazı hedefleri hesaplar; boş panelde sahte veri yok");
@@ -101,6 +111,12 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, "0")} ${nam
   await page.getByRole("button", { name: "Yazarak", exact: true }).click();
   await page.getByLabel("Ne yediniz?").fill(`2 haşlanmış yumurta, 2 dilim ekmek ${Date.now()}`);
   await page.getByRole("button", { name: "Besin değerlerini hesapla" }).click();
+  // İlk yapay zekâ kullanımı: onay verilmeden veri gönderilmez.
+  await page.getByRole("heading", { name: "Yapay zekâ için onayınız gerekiyor" }).waitFor();
+  await page.getByRole("button", { name: "Vazgeç", exact: true }).click();
+  await page.getByText("hiçbir veri gönderilmedi", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "Besin değerlerini hesapla" }).click();
+  await page.getByRole("button", { name: "Onaylıyorum" }).click();
   await page.getByText("Referans tablo").first().waitFor();
   await page.getByText("Tahmini", { exact: true }).first().waitFor();
   await shot("04-yazi-inceleme");
@@ -131,10 +147,12 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, "0")} ${nam
   await page.getByText("3 kayıt kopyalandı.").waitFor();
   await page.getByRole("button", { name: "Önceki gün" }).click();
   await page.getByText("Dün").waitFor();
+  await page.waitForLoadState("networkidle"); // önceki günün kayıtları gelmeden liste bugünü gösterir
+  await page.waitForTimeout(600);
   await page.getByText("Beyaz ekmek").click();
   await page.getByRole("button", { name: "Sil", exact: true }).click();
   await page.getByText("Kayıt silindi.").waitFor();
-  assert.equal(await page.getByText("Beyaz ekmek").count(), 0);
+  await page.getByText("Beyaz ekmek").waitFor({ state: "detached" });
   ok("geçmiş güne kopyalama ve silme");
 
   // 7. Fotoğrafla ekleme (kamera girdisi) + porsiyon sorusu
@@ -225,7 +243,10 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, "0")} ${nam
   await page.getByLabel("Uyku süresi (saat)").fill("7.5");
   await page.getByRole("radiogroup").nth(1).getByRole("radio", { name: "İyi", exact: true }).click();
   await page.getByLabel("Günlük not").fill("Dinç uyandım.");
-  await page.getByRole("button", { name: "Kaydet", exact: true }).click();
+  await page.getByRole("button", { name: "Uykuyu kaydet" }).click();
+  await page.getByText("Kaydedildi.").waitFor();
+  await toastGone();
+  await page.getByRole("button", { name: "Günü kaydet" }).click();
   await page.getByText("Kaydedildi.").waitFor();
   ok("uyku ve günlük durum kaydı");
 
@@ -239,14 +260,14 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, "0")} ${nam
   await page.getByText("Takviye adını girin.").waitFor();
   await page.getByLabel("Takviye adı").fill("D vitamini");
   await page.getByLabel("Doz").fill("1000 IU");
-  await page.getByLabel("Saat 1").fill("00:05");
+  await page.getByLabel("Saat 1").selectOption("00:15");
   await page.getByRole("button", { name: "Saat ekle" }).click();
-  await page.getByLabel("Saat 2").fill("23:55");
+  await page.getByLabel("Saat 2").selectOption("23:45");
   await page.getByRole("button", { name: "Kaydet", exact: true }).click();
   await page.getByText("Takviye kaydedildi.").waitFor();
   await page.getByText("0 / 2").waitFor();
   await page.getByText("saati geçti").waitFor();
-  await page.getByRole("checkbox", { name: "D vitamini 00:05" }).click();
+  await page.getByRole("checkbox", { name: "D vitamini 00:15" }).click();
   await page.getByText("Harika! D vitamini tamamlandı.").waitFor();
   await page.getByText("1 / 2").waitFor();
   await shot("21-takviyeler");
@@ -305,7 +326,8 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, "0")} ${nam
 
   // BKNY-5. Bildirim ayarları
   await page.goto(APP + "/profile");
-  await page.getByRole("heading", { name: "Bildirimler" }).waitFor();
+  await openSections(page);
+  await page.getByRole("button", { name: "Bildirimler", exact: true }).waitFor();
   await page.getByLabel("Alınmayan takviye için tekrar sıklığı").selectOption("15");
   await page.getByRole("switch", { name: "Eğilim uyarıları" }).click();
   await page.waitForTimeout(600);
@@ -320,9 +342,9 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, "0")} ${nam
   await page.getByLabel("Kutuda kalan adet").fill("4");
   await page.getByRole("button", { name: "Kaydet", exact: true }).click();
   await page.getByText("Stok: 4 adet · yaklaşık 2 gün · azalıyor").waitFor();
-  await page.getByRole("checkbox", { name: "D vitamini 00:05" }).click();
+  await page.getByRole("checkbox", { name: "D vitamini 00:15" }).click();
   await page.getByText("Stok: 5 adet").waitFor();
-  await page.getByRole("checkbox", { name: "D vitamini 00:05" }).click();
+  await page.getByRole("checkbox", { name: "D vitamini 00:15" }).click();
   await page.getByText("Stok: 4 adet").waitFor();
   ok("takviye stoku: alınca düşüyor, geri alınca iade ediliyor, azalınca uyarıyor");
 
@@ -354,8 +376,10 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, "0")} ${nam
   await page.getByText("1/1").waitFor();
   ok("aralıklı oruç: geçmiş saatten başlatma, sayaç, hedef ve geçmiş");
 
-  // EK-4. Haftalık öğün planı ve alışveriş listesi
+  // EK-4. Haftalık öğün planı ve alışveriş listesi (Premium özelliği)
   await toastGone();
+  const { data: me } = await service.from("profiles").select("id").eq("first_name", "Ayşe").order("created_at", { ascending: false }).limit(1).single();
+  assert.ifError((await service.from("user_limits").upsert({ user_id: me.id, premium_override: true })).error);
   await page.goto(APP + "/plan");
   await page.getByText("Henüz planınız yok").waitFor();
   await page.getByRole("button", { name: "Plan oluştur" }).click();
@@ -418,7 +442,8 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, "0")} ${nam
   assert.equal(await page.locator('li[data-earned="true"]').filter({ hasText: "30 günlük seri" }).count(), 0);
   await shot("29-rozetler");
   await page.goto(APP + "/profile");
-  await page.getByLabel("Kapanış saati").selectOption("22");
+  await openSections(page);
+  await page.getByRole("combobox", { name: "Kapanış saati" }).selectOption("22:00");
   await page.waitForTimeout(600);
   const { data: ev } = await service.from("profiles").select("evening_hour, notify_evening").eq("first_name", "Ayşe").order("created_at", { ascending: false }).limit(1).single();
   assert.deepEqual(ev, { evening_hour: 22, notify_evening: true });
@@ -524,6 +549,7 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, "0")} ${nam
   // YENİ-8. Ramazan modu
   await toastGone();
   await page.goto(APP + "/profile");
+  await openSections(page);
   await page.getByRole("switch", { name: "Ramazan modu" }).click();
   await page.getByLabel("İftar saati").waitFor();
   await page.goto(APP + "/diary");
@@ -534,6 +560,7 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, "0")} ${nam
   await page.getByText(/İftara \d+ sa \d+ dk|Sahurun bitmesine \d+ sa \d+ dk/).waitFor();
   await shot("35-ramazan");
   await page.goto(APP + "/profile");
+  await openSections(page);
   await page.getByRole("switch", { name: "Ramazan modu" }).click();
   await page.getByLabel("İftar saati").waitFor({ state: "detached" });
   ok("Ramazan modu: Sahur/İftar adları ve geri sayım; kapatılınca eski hâline dönüyor");
@@ -613,24 +640,26 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, "0")} ${nam
 
   // 18. Profil: hedef düzenleme, tema, dil
   await page.goto(APP + "/profile");
+  await openSections(page);
   await page.getByLabel("Kalori (kcal)").fill("1500");
   await page.getByRole("button", { name: "Değişiklikleri kaydet" }).click();
   await page.getByText("Profil kaydedildi.").waitFor();
   await page.getByRole("tab", { name: "Koyu" }).click();
   assert.ok(await page.evaluate(() => document.documentElement.classList.contains("dark")));
   await page.getByRole("tab", { name: "English" }).click();
-  await page.getByRole("heading", { name: "Your data and privacy" }).waitFor();
+  await page.getByRole("button", { name: "Your data and privacy" }).waitFor();
   await page.goto(APP + "/");
-  await page.getByRole("heading", { name: "Hello, Ayşe" }).waitFor();
+  await page.getByRole("heading", { name: /, Ayşe$/u }).waitFor();
   await page.getByText(/^1[.,]500/).first().waitFor();
   await shot("15-koyu-ingilizce");
   await page.goto(APP + "/profile");
+  await openSections(page);
   await page.getByRole("tab", { name: "Türkçe" }).click();
   await page.getByRole("tab", { name: "Açık" }).click();
   ok("profil: hedef değiştirme, koyu tema, İngilizce");
 
   // 19. Veri indirme
-  await page.getByRole("heading", { name: "Verileriniz ve gizlilik" }).waitFor();
+  await page.getByRole("button", { name: "Verileriniz ve gizlilik" }).waitFor();
   const [dl] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Verilerimi indir" }).click()]);
   const exportFile = path.join(SHOTS, "_verilerim.json");
   await dl.saveAs(exportFile);
@@ -656,7 +685,7 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, "0")} ${nam
   await d.getByText("E-posta veya şifre hatalı.").waitFor();
   await d.getByLabel("Şifre").fill(password);
   await d.getByRole("button", { name: "Giriş yap" }).click();
-  await d.getByRole("heading", { name: "Merhaba, Ayşe" }).waitFor();
+  await d.getByRole("heading", { name: /, Ayşe$/u }).waitFor();
   await d.getByRole("link", { name: "Uyku ve durum" }).waitFor();
   await d.screenshot({ path: path.join(SHOTS, "16-masaustu-ana-sayfa.png") });
   await d.goto(APP + "/stats");
@@ -705,6 +734,7 @@ const ok = (name) => console.log(`  ✓ ${String(++step).padStart(2, "0")} ${nam
 
   // 23. Duyuru kullanıcıya görünür; hesap silme
   await page.goto(APP + "/profile");
+  await openSections(page);
   await page.getByText("Bakım: Pazar 02:00").waitFor();
   await page.getByRole("button", { name: "Hesabımı sil", exact: true }).click();
   const del = page.getByRole("button", { name: "Hesabımı kalıcı olarak sil" });

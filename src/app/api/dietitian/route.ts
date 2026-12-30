@@ -4,6 +4,8 @@ import { adminClient, authenticate, json, logError, type AuthContext } from "@/l
 import { makeJoinCode } from "@/lib/bkn/challenges";
 import { localParts } from "@/lib/bkn/notify";
 import { addDays } from "@/lib/dates";
+import { contentGate, hiddenUsers, isSocialBanned } from "@/lib/moderation/server";
+import { forOthers } from "@/lib/moderation/words";
 
 const MAX_CLIENTS = 200;
 const MAX_DIETITIANS_PER_CLIENT = 3;
@@ -17,12 +19,16 @@ const MAX_DIETITIANS_PER_CLIENT = 3;
 async function overview(auth: AuthContext) {
   const db = adminClient();
   const uid = auth.user.id;
+  if (await isSocialBanned(uid)) return { dietitian: null, clients: [], dietitians: [] };
   const { data: me } = await db.from("dietitians").select("display_name, title, invite_code").eq("user_id", uid).maybeSingle();
 
   // ── Diyetisyen olarak danışanlarım ────────────────────────────────────────
   let clients: unknown[] = [];
   if (me) {
-    const { data: links } = await db.from("dietitian_clients").select("id, client_id, include_meals, include_body, include_wellbeing, consented_at").eq("dietitian_id", uid).is("ended_at", null).order("consented_at", { ascending: false });
+    const { data: allLinks } = await db.from("dietitian_clients").select("id, client_id, include_meals, include_body, include_wellbeing, consented_at").eq("dietitian_id", uid).is("ended_at", null).order("consented_at", { ascending: false });
+    // Engelleme bağlantıyı zaten bitirir; bu süzgeç ikinci güvencedir.
+    const hidden = await hiddenUsers(uid, (allLinks ?? []).map((l) => l.client_id));
+    const links = (allLinks ?? []).filter((l) => !hidden.has(l.client_id));
     const ids = (links ?? []).map((l) => l.client_id);
     if (ids.length) {
       const today = localParts("Europe/Istanbul").date;
@@ -41,7 +47,7 @@ async function overview(auth: AuthContext) {
         const avgKcal = days.size ? Math.round([...days.values()].reduce((a, b) => a + b, 0) / days.size) : null;
         return {
           link_id: l.id,
-          name: [p?.first_name, p?.last_name].filter(Boolean).join(" ") || "—",
+          name: forOthers([p?.first_name, p?.last_name].filter(Boolean).join(" ")) || "—",
           goal: p?.goal ?? null,
           since: l.consented_at,
           sections: { meals: l.include_meals, body: l.include_body, wellbeing: l.include_wellbeing },
@@ -57,9 +63,11 @@ async function overview(auth: AuthContext) {
   }
 
   // ── Danışan olarak diyetisyenlerim ve bana bırakılan notlar ───────────────
-  const { data: asClient } = await db.from("dietitian_clients").select("id, dietitian_id, include_meals, include_body, include_wellbeing, consented_at").eq("client_id", uid).is("ended_at", null);
+  const { data: myLinks } = await db.from("dietitian_clients").select("id, dietitian_id, include_meals, include_body, include_wellbeing, consented_at").eq("client_id", uid).is("ended_at", null);
+  const hiddenDietitians = await hiddenUsers(uid, (myLinks ?? []).map((l) => l.dietitian_id));
+  const asClient = (myLinks ?? []).filter((l) => !hiddenDietitians.has(l.dietitian_id));
   let dietitians: unknown[] = [];
-  if (asClient?.length) {
+  if (asClient.length) {
     const [{ data: ds }, { data: notes }] = await Promise.all([
       db.from("dietitians").select("user_id, display_name, title").in("user_id", asClient.map((l) => l.dietitian_id)),
       db.from("dietitian_notes").select("id, link_id, content, created_at").in("link_id", asClient.map((l) => l.id)).eq("visible_to_client", true).order("created_at", { ascending: false }).limit(50),
@@ -68,11 +76,11 @@ async function overview(auth: AuthContext) {
       const d = ds?.find((x) => x.user_id === l.dietitian_id);
       return {
         link_id: l.id,
-        name: d?.display_name ?? "—",
-        title: d?.title ?? null,
+        name: forOthers(d?.display_name) ?? "—",
+        title: forOthers(d?.title),
         since: l.consented_at,
         sections: { meals: l.include_meals, body: l.include_body, wellbeing: l.include_wellbeing },
-        notes: (notes ?? []).filter((n) => n.link_id === l.id).map((n) => ({ id: n.id, content: n.content, created_at: n.created_at })),
+        notes: (notes ?? []).filter((n) => n.link_id === l.id).map((n) => ({ id: n.id, content: forOthers(n.content), created_at: n.created_at })),
       };
     });
   }
@@ -109,6 +117,12 @@ export async function POST(req: Request) {
   const db = adminClient();
   const uid = auth.user.id;
   try {
+    if (input.action === "enable" || input.action === "connect" || input.action === "note") {
+      // Danışana görünmeyen özel notta kelime filtresi uygulanmaz.
+      const refused = await contentGate(auth.user, input.action === "enable" ? [input.display_name, input.title] : input.action === "note" && input.visible_to_client ? [input.content] : []);
+      if (refused) return refused;
+    }
+
     if (input.action === "enable") {
       const { data: existing } = await db.from("dietitians").select("invite_code").eq("user_id", uid).maybeSingle();
       const { error } = await db.from("dietitians").upsert({ user_id: uid, display_name: input.display_name, title: input.title || null, invite_code: existing?.invite_code ?? makeJoinCode(randomBytes(8)), updated_at: new Date().toISOString() });
@@ -119,6 +133,7 @@ export async function POST(req: Request) {
       const { data: d } = await db.from("dietitians").select("user_id").eq("invite_code", input.code).maybeSingle();
       if (!d) return json({ error: "dietitian_not_found" }, 404);
       if (d.user_id === uid) return json({ error: "cannot_connect_self" }, 400);
+      if ((await hiddenUsers(uid, [d.user_id])).size) return json({ error: "dietitian_not_found" }, 404);
       const [{ count: mine }, { count: theirs }, { data: already }] = await Promise.all([
         db.from("dietitian_clients").select("id", { count: "exact", head: true }).eq("client_id", uid).is("ended_at", null),
         db.from("dietitian_clients").select("id", { count: "exact", head: true }).eq("dietitian_id", d.user_id).is("ended_at", null),

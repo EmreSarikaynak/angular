@@ -171,7 +171,7 @@ export function Sheet({ open, onClose, title, children, footer }: { open: boolea
     <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center" role="dialog" aria-modal="true" aria-labelledby={id}>
       <div className="absolute inset-0 bg-black/45" onClick={onClose} aria-hidden />
       <div className="relative flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-3xl bg-surface shadow-xl sm:max-w-lg sm:rounded-3xl">
-        <div className={cx("min-h-0 flex-1 overflow-y-auto p-5", !footer && "pb-safe")}>
+        <div className={cx("min-h-0 flex-1 overflow-y-auto p-5", !footer && "pb-[max(1.25rem,var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px)))]")}>
           <div className="mb-4 flex items-center justify-between gap-3">
             <h2 id={id} className="text-lg font-semibold">
               {title}

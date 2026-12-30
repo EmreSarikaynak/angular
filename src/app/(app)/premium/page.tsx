@@ -6,7 +6,7 @@ import { useApp } from "@/components/app-provider";
 import { Bar, Button, Card, PageHeader } from "@/components/ui";
 import { Celebration } from "@/components/celebration";
 import { AndroidIcon, AppleIcon } from "@/components/platform-icons";
-import { buy, billingAvailable, loadPlans, manageUrl, restore, type PlanOption } from "@/lib/billing";
+import { buy, billingAvailable, loadPlans, manageUrl, platform, restore, type PlanOption, type PurchaseResult } from "@/lib/billing";
 import { isNative } from "@/lib/native";
 import { dayOfYear, useOwnerMessages } from "@/components/owner-messages";
 
@@ -14,6 +14,7 @@ export default function PremiumPage() {
   const { t, toast, config, refreshConfig, session } = useApp();
   const userId = session?.user.id ?? null;
   const [native, setNative] = useState(false);
+  const [ios, setIos] = useState(false);
   const [plans, setPlans] = useState<PlanOption[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -26,6 +27,8 @@ export default function PremiumPage() {
 
   useEffect(() => {
     setNative(isNative());
+    setIos(platform() === "ios");
+    let active = true;
     if (!userId) return;
     if (!billingAvailable()) {
       setLoadError("billing_unavailable");
@@ -35,30 +38,57 @@ export default function PremiumPage() {
     setLoadError(null);
     setPlans(null);
     loadPlans(userId)
-      .then(setPlans)
+      .then((p) => active && setPlans(p))
       .catch((e: unknown) => {
+        if (!active) return;
         setLoadError(e instanceof Error ? e.message : typeof e === "object" && e && "message" in e ? String((e as { message: unknown }).message) : "unknown");
         setPlans([]);
       });
+    return () => {
+      active = false;
+    };
   }, [userId, attempt]);
 
-  /** Webhook birkaç saniye içinde aboneliği yazar; durumu kısa aralıklarla yeniden okur. */
-  async function waitForPremium() {
-    for (let i = 0; i < 6; i++) {
-      await refreshConfig();
-      await new Promise((r) => setTimeout(r, 2000));
+  /** Webhook birkaç saniye içinde aboneliği yazar; Premium görünene kadar (en çok ~12 sn) durumu yeniden okur. */
+  async function waitForPremium(): Promise<boolean> {
+    for (let i = 0; i < 7; i++) {
+      if (i) await new Promise((r) => setTimeout(r, 2000));
+      if ((await refreshConfig())?.premium) return true;
+    }
+    return false;
+  }
+
+  const activating = () => toast(t("Satın alman mağazaya ulaştı; Premium birkaç dakika içinde etkinleşir. Yeniden satın alma, gerekirse \"Satın alımları geri yükle\"ye dokun."), "info");
+
+  function failureText(r: Extract<PurchaseResult, { status: "failed" }>) {
+    switch (r.reason) {
+      case "network":
+        return t("Mağazaya bağlanılamadı. Bağlantını kontrol edip tekrar dene.");
+      case "not_allowed":
+        return t("Bu cihazda satın almaya izin verilmiyor. Ekran süresi ya da ebeveyn denetimi ayarlarını kontrol et.");
+      case "already_owned":
+        return t("Bu abonelik mağaza hesabında zaten var. \"Satın alımları geri yükle\"ye dokun.");
+      case "in_progress":
+        return t("Devam eden bir satın alma var. Tamamlanmasını bekleyip tekrar dene.");
+      default:
+        return t("Satın alma tamamlanamadı. Lütfen tekrar deneyin.");
     }
   }
 
   async function purchase(id: string) {
     if (!userId) return;
     setBusy(id);
-    const r = await buy(userId, id);
-    if (r === "ok") {
-      setCelebrate(true);
-      await waitForPremium();
-    } else if (r === "failed") toast(t("Satın alma tamamlanamadı. Lütfen tekrar deneyin."), "error");
-    setBusy(null);
+    try {
+      const r = await buy(userId, id);
+      if (r.status === "ok") {
+        if (await waitForPremium()) setCelebrate(true);
+        else activating();
+      } else if (r.status === "pending") activating();
+      else if (r.status === "failed") toast(config?.is_admin ? `${failureText(r)} (${r.detail.slice(0, 120)})` : failureText(r), "error");
+      // İptal kullanıcının kendi kararıdır; hata gösterilmez.
+    } finally {
+      setBusy(null);
+    }
   }
 
   async function doRestore() {
@@ -67,11 +97,12 @@ export default function PremiumPage() {
     try {
       const ok = await restore(userId);
       toast(ok ? t("Aboneliğin geri yüklendi.") : t("Geri yüklenecek bir abonelik bulunamadı."), ok ? "ok" : "info");
-      if (ok) await waitForPremium();
+      if (ok && !(await waitForPremium())) activating();
     } catch {
       toast(t("Geri yükleme başarısız oldu."), "error");
+    } finally {
+      setBusy(null);
     }
-    setBusy(null);
   }
 
   const benefits = [
@@ -160,7 +191,7 @@ export default function PremiumPage() {
           {plans && plans.length === 0 && (
             <Card className="space-y-2">
               <p className="text-sm text-muted">{t("Abonelik planları şu anda yüklenemedi. Mağaza ürünleri yeni açıldıysa birkaç saat sürebilir; daha sonra tekrar deneyin.")}</p>
-              {loadError && <p className="break-words rounded-lg bg-surface-2 px-2.5 py-1.5 font-mono text-[11px] text-muted">{loadError.slice(0, 160)}</p>}
+              {loadError && config?.is_admin && <p className="break-words rounded-lg bg-surface-2 px-2.5 py-1.5 font-mono text-[11px] text-muted">{loadError.slice(0, 160)}</p>}
               <Button variant="secondary" size="sm" onClick={() => setAttempt((n) => n + 1)}>
                 {t("Tekrar dene")}
               </Button>
@@ -216,7 +247,9 @@ export default function PremiumPage() {
       )}
 
       <p className="text-[11px] leading-relaxed text-muted">
-        {t("Abonelik, satın alma onayında seçtiğin süre sonunda otomatik olarak yenilenir; yenileme tutarı hesabından (Apple Kimliği ya da Google Play) tahsil edilir. Aboneliği, yenileme tarihinden en az 24 saat önce mağaza hesap ayarlarından iptal edebilirsin; iptal, mevcut dönemin sonunda geçerli olur. Ücretsiz deneme sunulursa, süre dolmadan iptal etmezsen abonelik ücretli olarak başlar.")}{" "}
+        {ios
+          ? t("Ödeme, satın alma onayında Apple hesabından alınır. Abonelik, dönem bitmeden en az 24 saat önce iptal edilmedikçe otomatik olarak yenilenir ve yenileme tutarı dönem bitmeden önceki 24 saat içinde tahsil edilir. Aboneliğini App Store hesap ayarlarından yönetebilir ve iptal edebilirsin. Ücretsiz deneme sunulursa, süre dolmadan iptal etmezsen abonelik ücretli olarak başlar.")
+          : t("Abonelik, satın alma onayında seçtiğin süre sonunda otomatik olarak yenilenir; yenileme tutarı hesabından (Apple Kimliği ya da Google Play) tahsil edilir. Aboneliği, yenileme tarihinden en az 24 saat önce mağaza hesap ayarlarından iptal edebilirsin; iptal, mevcut dönemin sonunda geçerli olur. Ücretsiz deneme sunulursa, süre dolmadan iptal etmezsen abonelik ücretli olarak başlar.")}{" "}
         <Link href="/terms" className="underline">
           {t("Kullanım koşulları")}
         </Link>{" "}

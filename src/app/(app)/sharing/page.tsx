@@ -4,6 +4,7 @@ import { Copy, Link2, ShieldCheck } from "lucide-react";
 import { useApp } from "@/components/app-provider";
 import { Button, Card, Empty, Field, Input, PageHeader, Select, Switch } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
+import { contentErrorText } from "@/lib/errors";
 import { supabase } from "@/lib/supabase/client";
 import { MyDietitian } from "@/components/my-dietitian";
 import type { ShareLink } from "@/lib/types";
@@ -43,7 +44,7 @@ export default function SharingPage() {
       setLabel("");
       await load();
     } catch (e) {
-      toast(e instanceof ApiError && e.code === "too_many_links" ? t("En fazla 5 etkin bağlantınız olabilir. Önce birini iptal edin.") : t("Bağlantı oluşturulamadı."), "error");
+      toast(contentErrorText(e instanceof ApiError ? e.code : "", t) ?? (e instanceof ApiError && e.code === "too_many_links" ? t("En fazla 5 etkin bağlantınız olabilir. Önce birini iptal edin.") : t("Bağlantı oluşturulamadı.")), "error");
     } finally {
       setBusy(false);
     }

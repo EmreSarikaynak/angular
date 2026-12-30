@@ -12,6 +12,7 @@ import { ageFrom, toDateKey } from "@/lib/dates";
 import { download } from "@/lib/export";
 import { ACTIVITY_LEVEL_LABELS, ALLERGY_OPTIONS, DIET_OPTIONS, GOAL_LABELS, label } from "@/lib/i18n/labels";
 import { HealthConnectCard } from "@/components/health-connect";
+import { AiConsentControl, BlockedUsers } from "@/components/privacy-controls";
 import { PremiumCard } from "@/components/premium-card";
 import { Collapsible } from "@/components/collapsible";
 import { QuietHoursCard } from "@/components/quiet-hours-card";
@@ -435,6 +436,8 @@ export default function ProfilePage() {
             {t("Gizlilik ve KVKK aydınlatma metni")}
           </Link>
         </p>
+        <AiConsentControl />
+        <BlockedUsers />
         <div className="flex flex-wrap gap-2">
           <Link href="/sharing" className="inline-flex h-11 items-center gap-2 rounded-xl bg-surface-2 px-4 text-sm font-semibold">
             <Link2 size={16} />

@@ -3,13 +3,16 @@ import { useCallback, useEffect, useState } from "react";
 import { Copy, Crown, LogOut, Plus, Users } from "lucide-react";
 import { useApp } from "@/components/app-provider";
 import { Bar, Button, Card, Chip, Empty, Field, Input, PageHeader, Select, Sheet, Skeleton } from "@/components/ui";
+import { ContentActions } from "@/components/content-actions";
 import { api, ApiError } from "@/lib/api";
 import { formatShort } from "@/lib/dates";
+import { contentErrorText } from "@/lib/errors";
 
 type Metric = "logging" | "water" | "protein" | "steps";
 interface Challenge {
   id: string;
-  title: string;
+  /** null: başlığı yazan kişi engelli ya da başlık kaldırılmış. */
+  title: string | null;
   metric: Metric;
   days: number;
   start_date: string;
@@ -17,7 +20,7 @@ interface Challenge {
   finished: boolean;
   join_code: string;
   is_owner: boolean;
-  members: { name: string; progress: number; me: boolean }[];
+  members: { id: string; name: string; progress: number; me: boolean }[];
 }
 
 export default function ChallengesPage() {
@@ -59,14 +62,14 @@ export default function ChallengesPage() {
       toast(done);
     } catch (e) {
       const c = e instanceof ApiError ? e.code : "";
-      toast(c === "challenge_not_found" ? t("Bu kodla etkin bir meydan okuma bulunamadı.") : c === "challenge_full" ? t("Bu meydan okuma dolu (en fazla 20 kişi).") : c === "too_many_challenges" ? t("Aynı anda en fazla 5 etkin meydan okumaya katılabilirsiniz.") : t("İşlem tamamlanamadı. Lütfen tekrar deneyin."), "error");
+      toast(contentErrorText(c, t) ?? (c === "challenge_not_found" ? t("Bu kodla etkin bir meydan okuma bulunamadı.") : c === "challenge_full" ? t("Bu meydan okuma dolu (en fazla 20 kişi).") : c === "too_many_challenges" ? t("Aynı anda en fazla 5 etkin meydan okumaya katılabilirsiniz.") : t("İşlem tamamlanamadı. Lütfen tekrar deneyin.")), "error");
     } finally {
       setBusy(false);
     }
   }
 
   async function share(c: Challenge) {
-    const text = t("BKNY'de “{title}” meydan okumama katıl! Kod: {code}", { title: c.title, code: c.join_code });
+    const text = t("BKNY'de “{title}” meydan okumama katıl! Kod: {code}", { title: titleOf(c), code: c.join_code });
     try {
       if (navigator.share) await navigator.share({ text });
       else {
@@ -77,6 +80,9 @@ export default function ChallengesPage() {
       /* iptal */
     }
   }
+
+  const titleOf = (c: Challenge) => c.title ?? metrics[c.metric][0];
+  const blockEffect = t("Meydan okumalarda birbirinizi göremezsiniz; aranızda diyetisyen bağlantısı varsa hemen kesilir.");
 
   const nameField = (
     <Field label={t("Görünen adınız")} hint={t("Diğer katılımcılar yalnızca bu adı ve tamamladığınız gün sayısını görür.")}>
@@ -110,30 +116,34 @@ export default function ChallengesPage() {
             <Card key={c.id}>
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="truncate font-semibold">{c.title}</p>
+                  <p className="truncate font-semibold">{titleOf(c)}</p>
                   <p className="text-xs text-muted">
                     {metrics[c.metric][0]} · {t("{n} gün", { n: c.days })} · {formatShort(c.start_date, lang)} – {formatShort(c.end_date, lang)}
                     {c.finished ? ` · ${t("bitti")}` : ""}
                   </p>
                 </div>
+                <div className="flex shrink-0 items-center gap-1">
                 {!c.finished && (
                   <button type="button" onClick={() => share(c)} aria-label={t("Daveti paylaş")} className="flex shrink-0 items-center gap-1.5 rounded-full bg-primary-soft px-2.5 py-1 text-xs font-semibold tracking-wider text-primary">
                     {c.join_code}
                     <Copy size={12} />
                   </button>
                 )}
+                {!c.is_owner && c.title && <ContentActions type="challenge_title" id={c.id} name={c.title} blockEffect={blockEffect} onDone={load} />}
+                </div>
               </div>
               <ol className="mt-3 space-y-2">
                 {c.members.map((m, i) => (
-                  <li key={`${m.name}-${i}`}>
+                  <li key={m.id}>
                     <div className="mb-1 flex items-center justify-between text-sm">
                       <span className={`flex items-center gap-1.5 ${m.me ? "font-semibold" : ""}`}>
                         {i === 0 && m.progress > 0 && <Crown size={14} className="text-carbs" />}
                         {m.name}
                         {m.me && <span className="text-xs font-normal text-muted">({t("siz")})</span>}
                       </span>
-                      <span className="text-muted">
+                      <span className="flex items-center gap-1 text-muted">
                         {m.progress} / {c.days} {t("gün")}
+                        {!m.me && <ContentActions type="challenge_member" id={m.id} name={m.name} blockEffect={blockEffect} onDone={load} className="-my-1.5" />}
                       </span>
                     </div>
                     <Bar value={m.progress} max={c.days} color={m.me ? "var(--primary)" : "var(--water)"} />

@@ -45,13 +45,21 @@ const FAKE_BRIDGE = ({ permission }) => {
   };
 };
 
+/** Profil bölümleri kapalı açılır; içindeki düğmelere erişmek için hepsini açar. */
+async function openSections(page) {
+  await page.getByRole("button", { name: /Verileriniz ve gizlilik|Your data and privacy/ }).waitFor();
+  await page.evaluate(() => document.querySelectorAll('main button[aria-expanded="false"][aria-controls], button[aria-expanded="false"][aria-controls]').forEach((b) => b.click()));
+  await page.waitForTimeout(350);
+}
+
 (async () => {
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ ...devices["Pixel 7"], locale: "tr-TR", timezoneId: "Europe/Istanbul" });
   await ctx.addInitScript(FAKE_BRIDGE, { permission: "prompt" });
   const page = await ctx.newPage();
-  page.on("pageerror", (e) => errors.push(e.message));
-  page.on("console", (m) => m.type() === "error" && !/Failed to load resource/.test(m.text()) && errors.push(m.text()));
+  // Sahte köprüde yalnızca bildirim eklentisi var; sağlık eklentisinin yokluğu bu testin konusu değil.
+  page.on("pageerror", (e) => !/"Health" plugin is not implemented/.test(e.message) && errors.push(e.message));
+  page.on("console", (m) => m.type() === "error" && !/Failed to load resource|"Health" plugin is not implemented/.test(m.text()) && errors.push(m.text()));
   page.on("dialog", (d) => d.accept());
   const tokens = async () => (await service.from("device_tokens").select("token, platform, user_id")).data.filter((t) => t.token.startsWith("FAKE-FCM"));
 
@@ -61,7 +69,8 @@ const FAKE_BRIDGE = ({ permission }) => {
   await page.getByLabel("Soyad").fill("Kaya");
   await page.getByLabel("E-posta").fill(email);
   await page.getByLabel("Şifre").fill("Test-parola-123");
-  await page.getByRole("checkbox").check();
+  await page.getByRole("checkbox", { name: /aydınlatma metnini/ }).check();
+  await page.getByRole("checkbox", { name: /Kullanım koşullarını/ }).check();
   await page.getByRole("button", { name: "Kayıt ol" }).click();
   await page.waitForURL("**/onboarding");
   await page.getByLabel("Doğum tarihi").fill("1992-02-02");
@@ -72,13 +81,14 @@ const FAKE_BRIDGE = ({ permission }) => {
   await page.getByLabel("Hedef kilo (kg)").fill("60");
   await page.getByRole("button", { name: "Devam" }).click();
   await page.getByRole("button", { name: "Başla" }).click();
-  await page.getByRole("heading", { name: "Merhaba, Nazlı" }).waitFor();
+  await page.getByRole("heading", { name: /, Nazlı$/u }).waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.classList.contains("native")), "html.native sınıfı yok");
   assert.equal((await tokens()).length, 0, "izin verilmeden belirteç kaydedildi");
   ok("yerel kabuk algılandı (html.native); izin verilmeden belirteç kaydedilmedi");
 
   // Bildirimleri aç: izin iste → belirteç al → sunucuya kaydet
   await page.goto(APP + "/profile");
+  await openSections(page);
   await page.getByRole("button", { name: "Bu cihazda bildirimleri aç" }).click();
   await page.getByText("Bu cihazda bildirimler açık.").waitFor();
   const t1 = await tokens();
@@ -91,7 +101,7 @@ const FAKE_BRIDGE = ({ permission }) => {
   // Açılışta belirteç yenileme: sunucudaki kayıt silinse bile uygulama açılınca geri gelir
   await service.from("device_tokens").delete().eq("token", t1[0].token);
   await page.goto(APP + "/");
-  await page.getByRole("heading", { name: "Merhaba, Nazlı" }).waitFor();
+  await page.getByRole("heading", { name: /, Nazlı$/u }).waitFor();
   for (let i = 0; i < 30 && (await tokens()).length === 0; i++) await page.waitForTimeout(200);
   assert.equal((await tokens()).length, 1, "açılışta belirteç yenilenmedi");
   ok("uygulama açılınca (izin verilmişse) belirteç sessizce yenileniyor");
@@ -110,6 +120,7 @@ const FAKE_BRIDGE = ({ permission }) => {
 
   // Çıkış: belirteç sunucudan silinmeli
   await page.goto(APP + "/profile");
+  await openSections(page);
   await page.getByRole("button", { name: "Çıkış yap" }).click();
   await page.waitForURL("**/login");
   for (let i = 0; i < 30 && (await tokens()).length > 0; i++) await page.waitForTimeout(200);
@@ -128,8 +139,9 @@ const FAKE_BRIDGE = ({ permission }) => {
   await p2.getByLabel("E-posta").fill(email);
   await p2.getByLabel("Şifre").fill("Test-parola-123");
   await p2.getByRole("button", { name: "Giriş yap" }).click();
-  await p2.getByRole("heading", { name: "Merhaba, Nazlı" }).waitFor();
+  await p2.getByRole("heading", { name: /, Nazlı$/u }).waitFor();
   await p2.goto(APP + "/profile");
+  await openSections(p2);
   await p2.getByRole("button", { name: "Bu cihazda bildirimleri aç" }).click();
   await p2.getByText("Bildirimler için uygulamanın güncel sürümü gerekir.").waitFor();
   assert.equal((await tokens()).length, 0);

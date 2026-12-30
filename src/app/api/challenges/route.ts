@@ -3,6 +3,8 @@ import { z } from "zod";
 import { adminClient, authenticate, json, logError, userClient, type AuthContext } from "@/lib/supabase/server";
 import { challengeEnd, challengeProgress, makeJoinCode, type ChallengeMetric } from "@/lib/bkn/challenges";
 import { localParts } from "@/lib/bkn/notify";
+import { contentGate, hiddenUsers, isSocialBanned } from "@/lib/moderation/server";
+import { forOthers, REMOVED } from "@/lib/moderation/words";
 import { dayRows } from "@/lib/stats";
 import type { Activity, DailyLog, FoodEntry, HealthRing, Profile, WaterLog } from "@/lib/types";
 
@@ -41,6 +43,7 @@ async function listFor(auth: AuthContext) {
   const { data: profile } = await userClient(auth.token).from("profiles").select("*").maybeSingle();
   const p = profile as Profile | null;
   const today = localParts(p?.timezone ?? "Europe/Istanbul").date;
+  if (await isSocialBanned(auth.user.id)) return { challenges: [], today };
   const { data: mine } = await db.from("challenge_members").select("challenge_id").eq("user_id", auth.user.id);
   const ids = (mine ?? []).map((m) => m.challenge_id);
   if (!ids.length) return { challenges: [], today };
@@ -51,14 +54,16 @@ async function listFor(auth: AuthContext) {
     const progress = await ownProgress(auth, c, p, today);
     await db.from("challenge_members").update({ progress, updated_at: new Date().toISOString() }).eq("challenge_id", c.id).eq("user_id", auth.user.id);
   }
-  const { data: members } = await db.from("challenge_members").select("challenge_id, user_id, display_name, progress").in("challenge_id", ids);
+  const { data: members } = await db.from("challenge_members").select("id, challenge_id, user_id, display_name, progress").in("challenge_id", ids);
+  const hidden = await hiddenUsers(auth.user.id, [...(members ?? []).map((m) => m.user_id), ...((challenges ?? []) as ChallengeRow[]).map((c) => c.owner_id)]);
   return {
     today,
     challenges: ((challenges ?? []) as ChallengeRow[]).map((c) => {
       const end = challengeEnd(c.start_date, c.days);
       return {
         id: c.id,
-        title: c.title,
+        // null: başlığı yazan kişi engelli ya da başlık kaldırılmış; istemci yerine hedefin adını gösterir.
+        title: hidden.has(c.owner_id) || forOthers(c.title) === REMOVED ? null : c.title,
         metric: c.metric,
         days: c.days,
         start_date: c.start_date,
@@ -66,10 +71,11 @@ async function listFor(auth: AuthContext) {
         finished: today > end,
         join_code: c.join_code,
         is_owner: c.owner_id === auth.user.id,
-        // Başka üyelerin kimliği (user_id, e-posta) istemciye gönderilmez.
+        // Başka üyelerin kimliği (user_id, e-posta) istemciye gönderilmez; şikâyet/engelleme üyelik kimliğiyle yapılır.
+        // Aralarında engel bulunan üyeler birbirini görmez.
         members: (members ?? [])
-          .filter((m) => m.challenge_id === c.id)
-          .map((m) => ({ name: m.display_name, progress: m.progress, me: m.user_id === auth.user.id }))
+          .filter((m) => m.challenge_id === c.id && !hidden.has(m.user_id))
+          .map((m) => ({ id: m.id, name: forOthers(m.display_name), progress: m.progress, me: m.user_id === auth.user.id }))
           .sort((a, b) => b.progress - a.progress || a.name.localeCompare(b.name)),
       };
     }),
@@ -109,6 +115,9 @@ export async function POST(req: Request) {
       return json(await listFor(auth));
     }
 
+    const refused = await contentGate(auth.user, [input.display_name, input.action === "create" ? input.title : null]);
+    if (refused) return refused;
+
     const { data: profile } = await userClient(auth.token).from("profiles").select("timezone").maybeSingle();
     const today = localParts(profile?.timezone ?? "Europe/Istanbul").date;
     const { data: mine } = await db.from("challenge_members").select("challenge_id, challenges(start_date, days)").eq("user_id", auth.user.id);
@@ -125,8 +134,10 @@ export async function POST(req: Request) {
       return json(await listFor(auth));
     }
 
-    const { data: c } = await db.from("challenges").select("id, start_date, days").eq("join_code", input.code).maybeSingle();
+    const { data: c } = await db.from("challenges").select("id, owner_id, start_date, days").eq("join_code", input.code).maybeSingle();
     if (!c || challengeEnd(c.start_date, c.days) < today) return json({ error: "challenge_not_found" }, 404);
+    // Engellenen (ya da engelleyen) kişinin meydan okumasına katılınamaz; engelin varlığı belli edilmez.
+    if ((await hiddenUsers(auth.user.id, [c.owner_id])).size) return json({ error: "challenge_not_found" }, 404);
     const { count } = await db.from("challenge_members").select("user_id", { count: "exact", head: true }).eq("challenge_id", c.id);
     if ((count ?? 0) >= MAX_MEMBERS) return json({ error: "challenge_full" }, 409);
     const { error } = await db.from("challenge_members").upsert({ challenge_id: c.id, user_id: auth.user.id, display_name: input.display_name }, { onConflict: "challenge_id,user_id" });
