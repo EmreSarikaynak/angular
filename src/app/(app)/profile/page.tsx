@@ -434,6 +434,10 @@ export default function ProfilePage() {
           {t("Verileriniz yalnızca size aittir. Dilediğiniz zaman indirebilir veya kalıcı olarak silebilirsiniz.")}{" "}
           <Link href="/privacy" className="font-medium text-primary underline">
             {t("Gizlilik ve KVKK aydınlatma metni")}
+          </Link>{" "}
+          ·{" "}
+          <Link href="/terms" className="font-medium text-primary underline">
+            {t("Kullanım koşulları")}
           </Link>
         </p>
         <AiConsentControl />
